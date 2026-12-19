@@ -16,7 +16,7 @@ const noteContentLimit = 4_000
 const geminiTimeoutMs = 45_000
 
 const sensitiveMessagePatterns = [
-  /\b(?:CLERK_SECRET_KEY|GEMINI_API_KEY|FIREBASE_ADMIN_PRIVATE_KEY|NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY)\s*=/i,
+  /\b(?:CLERK_SECRET_KEY|GEMINI_API_KEY|GOOGLE_API_KEY|GOOGLE_GENERATIVE_AI_API_KEY|FIREBASE_ADMIN_PRIVATE_KEY|NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY)\s*=/i,
   /\bAIza[0-9A-Za-z_-]{16,}\b/,
   /\bAQ\.[A-Za-z0-9_-]{24,}\b/,
   /\bsk_(?:test|live)_[A-Za-z0-9_-]{12,}\b/,
@@ -395,10 +395,16 @@ export async function POST(request: Request) {
     )
   }
 
-  const apiKey = process.env.GEMINI_API_KEY?.trim()
+  const apiKey =
+    process.env.GEMINI_API_KEY?.trim() ||
+    process.env.GOOGLE_GENERATIVE_AI_API_KEY?.trim() ||
+    process.env.GOOGLE_API_KEY?.trim()
   if (!apiKey) {
     console.error("Gemini is not configured: GEMINI_API_KEY is missing.")
-    return Response.json({ error: "Layanan AI belum dikonfigurasi." }, { status: 503 })
+    return Response.json(
+      { error: "Layanan AI belum dikonfigurasi. Pastikan GEMINI_API_KEY sudah diatur di environment server." },
+      { status: 503 },
+    )
   }
   const model = (process.env.GEMINI_MODEL || "gemini-3.8-flash").trim().replace(/^models\//, "") || "gemini-3.8-flash"
 
