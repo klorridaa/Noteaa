@@ -6,16 +6,19 @@ import type { ChatAction } from "@/lib/chat-actions"
 import { getPromptDateContext } from "@/lib/date"
 
 export const runtime = "nodejs"
+export const maxDuration = 60
 
 const maxMessageLength = 4_000
 const conversationLimit = 12
 const contextLimit = 30
 const notesContextLimit = 12
 const noteContentLimit = 4_000
+const geminiTimeoutMs = 45_000
 
 const sensitiveMessagePatterns = [
   /\b(?:CLERK_SECRET_KEY|GEMINI_API_KEY|FIREBASE_ADMIN_PRIVATE_KEY|NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY)\s*=/i,
   /\bAIza[0-9A-Za-z_-]{16,}\b/,
+  /\bAQ\.[A-Za-z0-9_-]{24,}\b/,
   /\bsk_(?:test|live)_[A-Za-z0-9_-]{12,}\b/,
   /-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----/,
 ]
@@ -285,6 +288,10 @@ function buildGeminiContents(
     push(item.role === "assistant" ? "model" : "user", item.content)
   }
   push("user", message)
+  // Gemini requires the first content turn to be from the user.
+  while (contents.length > 0 && contents[0].role === "model") {
+    contents.shift()
+  }
   return contents
 }
 
@@ -362,6 +369,7 @@ const BLOCKED_FINISH_REASONS = new Set([
 ])
 
 export async function POST(request: Request) {
+  const requestStartedAt = Date.now()
   const userId = await getAuthenticatedUserId()
   if (!userId) return Response.json({ error: "Silakan login kembali." }, { status: 401 })
   if (!isSameOrigin(request)) return Response.json({ error: "Permintaan tidak valid." }, { status: 403 })
@@ -402,6 +410,7 @@ export async function POST(request: Request) {
       getUserCollection(userId, "events").limit(contextLimit).get(),
       getUserCollection(userId, "notes").orderBy("updatedAt", "desc").limit(notesContextLimit).get(),
     ])
+    const trimmedMessage = message.trim()
     const history = historySnapshot.docs
       .reverse()
       .map((document) => document.data())
@@ -410,6 +419,12 @@ export async function POST(request: Request) {
           (item.role === "user" || item.role === "assistant") && typeof item.text === "string",
       )
       .map((item) => ({ role: item.role, content: item.text }))
+    // The client saves the current user message before calling this endpoint,
+    // so the newest history entry is usually the same message we are about to send.
+    const latestHistoryItem = history[history.length - 1]
+    if (latestHistoryItem && latestHistoryItem.role === "user" && latestHistoryItem.content.trim() === trimmedMessage) {
+      history.pop()
+    }
     const tasks: TaskContext[] = tasksSnapshot.docs.map((document) => {
       const data = document.data()
       return {
@@ -454,44 +469,96 @@ export async function POST(request: Request) {
       }
     })
 
-    const response = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
-      {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "x-goog-api-key": apiKey,
-        },
-        body: JSON.stringify({
-          systemInstruction: {
-            parts: [{ text: buildSystemInstruction(tasks, projects, events, notes) }],
+    const contextLoadedAt = Date.now()
+    console.info(
+      `[chat] context loaded in ${contextLoadedAt - requestStartedAt}ms (history=${history.length}, tasks=${tasks.length}, projects=${projects.length}, events=${events.length}, notes=${notes.length})`,
+    )
+
+    const contents = buildGeminiContents(history, trimmedMessage)
+    const systemInstruction = { parts: [{ text: buildSystemInstruction(tasks, projects, events, notes) }] }
+    const generationConfig = {
+      responseMimeType: "application/json",
+      temperature: 0.4,
+      maxOutputTokens: 8192,
+    }
+    const geminiUrl = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`
+
+    const controller = new AbortController()
+    const timeoutId = setTimeout(() => controller.abort(), geminiTimeoutMs)
+    let response: Response
+    try {
+      const callGemini = (withThinkingLevel: boolean) =>
+        fetch(geminiUrl, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "x-goog-api-key": apiKey,
           },
-          contents: buildGeminiContents(history, message.trim()),
-          generationConfig: {
-            responseMimeType: "application/json",
-            temperature: 0.4,
-            maxOutputTokens: 2048,
-          },
-        }),
-        signal: AbortSignal.timeout(45_000),
-      },
+          body: JSON.stringify({
+            systemInstruction,
+            contents,
+            generationConfig: withThinkingLevel
+              ? { ...generationConfig, thinkingConfig: { thinkingLevel: "LOW" } }
+              : generationConfig,
+          }),
+          signal: controller.signal,
+        })
+
+      response = await callGemini(true)
+      if (response.status === 400) {
+        const errorText = await response
+          .clone()
+          .text()
+          .catch(() => "")
+        if (/think/i.test(errorText)) {
+          console.warn(
+            `Gemini rejected thinkingConfig for model=${model}; retrying without thinkingConfig.`,
+          )
+          response = await callGemini(false)
+        }
+      }
+    } finally {
+      clearTimeout(timeoutId)
+    }
+    console.info(
+      `[chat] Gemini responded with status ${response.status} in ${Date.now() - contextLoadedAt}ms (model=${model})`,
     )
 
     if (!response.ok) {
       let detail = ""
+      let detailStatus = ""
+      let detailReason = ""
       try {
         const errorBody: unknown = await response.json()
-        if (isRecord(errorBody) && isRecord(errorBody.error) && typeof errorBody.error.message === "string") {
-          detail = errorBody.error.message.slice(0, 500)
+        if (isRecord(errorBody) && isRecord(errorBody.error)) {
+          if (typeof errorBody.error.message === "string") {
+            detail = errorBody.error.message.slice(0, 500)
+          }
+          if (typeof errorBody.error.status === "string") {
+            detailStatus = errorBody.error.status
+          }
+          if (Array.isArray(errorBody.error.details)) {
+            const reasonDetail = errorBody.error.details.find(
+              (item): item is { reason: string } => isRecord(item) && typeof item.reason === "string",
+            )
+            detailReason = reasonDetail?.reason ?? ""
+          }
         }
       } catch {
         // Ignore malformed error payloads; the status code is enough to map the message.
       }
       console.error(
-        `Gemini request failed with status ${response.status}${detail ? `: ${detail}` : ""}`,
+        `Gemini request failed with status ${response.status}${detailStatus ? ` (${detailStatus}${detailReason ? `/${detailReason}` : ""})` : ""}${detail ? `: ${detail}` : ""}`,
       )
-      const error =
-        response.status === 400
+      const apiKeyRejected =
+        detailReason === "API_KEY_INVALID" ||
+        detailReason === "API_KEY_EXPIRED" ||
+        detailReason === "API_KEY_SERVICE_BLOCKED" ||
+        detailStatus === "UNAUTHENTICATED" ||
+        /api key (?:not valid|invalid|expired)/i.test(detail)
+      const error = apiKeyRejected
+        ? "Konfigurasi API AI ditolak. Periksa GEMINI_API_KEY di environment server."
+        : response.status === 400
           ? "Permintaan ke layanan AI tidak valid. Coba lagi atau periksa konfigurasi model."
           : response.status === 401 || response.status === 403
             ? "Konfigurasi API AI ditolak. Periksa GEMINI_API_KEY di environment server."
@@ -565,14 +632,16 @@ export async function POST(request: Request) {
     return Response.json(assistantResponse, { headers: { "Cache-Control": "private, no-store" } })
   } catch (error) {
     if (error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError")) {
-      console.error("Gemini request timed out after 45 seconds.")
+      console.error(
+        `Gemini request timed out after ${Math.round(geminiTimeoutMs / 1000)} seconds (total ${Date.now() - requestStartedAt}ms).`,
+      )
       return Response.json(
         { error: "Layanan AI terlalu lama merespons. Coba lagi sebentar lagi." },
         { status: 504 },
       )
     }
     console.error(
-      "Failed to generate an AI response.",
+      `Failed to generate an AI response after ${Date.now() - requestStartedAt}ms.`,
       error instanceof Error ? error.message : "Unknown error",
     )
     return Response.json({ error: "Asisten AI sedang bermasalah. Coba lagi nanti." }, { status: 502 })

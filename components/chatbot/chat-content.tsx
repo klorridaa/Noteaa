@@ -223,11 +223,14 @@ export function ChatContent() {
       setSending(true)
       setSendError(null)
       setFailedMessage(null)
+      const controller = new AbortController()
+      const timeoutId = setTimeout(() => controller.abort(), 55_000)
       try {
         const response = await fetch("/api/chat", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ message: text }),
+          signal: controller.signal,
         })
         let payload: unknown = null
         try {
@@ -280,13 +283,16 @@ export function ChatContent() {
         }
       } catch (error) {
         const message =
-          error instanceof Error && error.message
-            ? error.message
-            : "Tidak dapat terhubung ke layanan AI. Periksa koneksi lalu coba lagi."
+          error instanceof Error && error.name === "AbortError"
+            ? "Layanan AI terlalu lama merespons. Coba lagi sebentar lagi."
+            : error instanceof Error && error.message
+              ? error.message
+              : "Tidak dapat terhubung ke layanan AI. Periksa koneksi lalu coba lagi."
         setSendError(message)
         setFailedMessage(text)
         toast.error(message)
       } finally {
+        clearTimeout(timeoutId)
         setSending(false)
       }
     },
