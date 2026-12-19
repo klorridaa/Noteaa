@@ -47,8 +47,9 @@ Salin `.env.example` menjadi `.env.local`, lalu isi:
 | `FIREBASE_ADMIN_PROJECT_ID` | Ya | Project ID Firebase. |
 | `FIREBASE_ADMIN_CLIENT_EMAIL` | Ya | Email service account Firebase. |
 | `FIREBASE_ADMIN_PRIVATE_KEY` | Ya | Private key service account Firebase, server-only. |
-| `GEMINI_API_KEY` | Ya | API key Gemini dari Google AI Studio, server-only. |
-| `GEMINI_MODEL` | Tidak | Model Gemini; default `gemini-3.8-flash`. |
+| `GEMINI_API_KEY` | Ya | API key Gemini dari Google AI Studio (Gemini Developer API, `x-goog-api-key`), server-only. |
+| `GEMINI_MODEL` | Tidak | Model Gemini; default `gemini-3.5-flash-lite`. |
+| `GEMINI_FALLBACK_MODEL` | Tidak | Model cadangan cepat bila model utama timeout/503 setelah retry; default `gemini-3.1-flash-lite`. |
 
 Catatan keamanan:
 
@@ -74,8 +75,9 @@ Semua akses Firestore melewati API route server (`/api/user-data/...`), dan `use
 ### Gemini AI
 
 1. Buat API key di [Google AI Studio](https://aistudio.google.com/).
-2. Isi `GEMINI_API_KEY` di `.env.local` (opsional atur `GEMINI_MODEL`).
-3. Jika `GEMINI_API_KEY` kosong, fitur lain tetap berjalan dan chatbot menampilkan pesan bahwa layanan AI belum dikonfigurasi.
+2. Isi `GEMINI_API_KEY` di `.env.local` (opsional atur `GEMINI_MODEL` dan `GEMINI_FALLBACK_MODEL`).
+3. Route `/api/chat` memakai timeout 20 detik per percobaan, maksimal 1 retry untuk 429/500/503/timeout, lalu satu kali fallback ke `GEMINI_FALLBACK_MODEL` bila model utama masih timeout atau 503.
+4. Jika `GEMINI_API_KEY` kosong, fitur lain tetap berjalan dan chatbot menampilkan pesan bahwa layanan AI belum dikonfigurasi.
 
 ## Menjalankan Aplikasi
 

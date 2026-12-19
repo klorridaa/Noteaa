@@ -3,17 +3,35 @@ import {
   getUserCollection,
 } from "@/lib/user-data-api"
 import type { ChatAction } from "@/lib/chat-actions"
-import { getPromptDateContext } from "@/lib/date"
+import {
+  callGemini,
+  DEFAULT_GEMINI_FALLBACK_MODEL,
+  DEFAULT_GEMINI_MODEL,
+  resolveGeminiModelName,
+  type GeminiFailure,
+} from "@/lib/chat-ai"
+import {
+  buildGeminiContents,
+  buildSystemInstruction,
+  type EventContext,
+  type NoteContext,
+  type ProjectContext,
+  type TaskContext,
+} from "@/lib/chat-prompt"
 
 export const runtime = "nodejs"
-export const maxDuration = 60
+// Worst-case Gemini work is ~61s (2 primary attempts + 1 fallback); 90s stays
+// below the 300s Vercel Hobby/Pro function limit while leaving room for Firestore.
+export const maxDuration = 90
 
 const maxMessageLength = 4_000
 const conversationLimit = 12
 const contextLimit = 30
 const notesContextLimit = 12
 const noteContentLimit = 4_000
-const geminiTimeoutMs = 45_000
+const historyContentLimit = 1_500
+const maxOutputTokens = 1024
+const slowResponseMessage = "Asisten sedang lambat, coba lagi."
 
 const sensitiveMessagePatterns = [
   /\b(?:CLERK_SECRET_KEY|GEMINI_API_KEY|GOOGLE_API_KEY|GOOGLE_GENERATIVE_AI_API_KEY|FIREBASE_ADMIN_PRIVATE_KEY|NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY)\s*=/i,
@@ -22,20 +40,6 @@ const sensitiveMessagePatterns = [
   /\bsk_(?:test|live)_[A-Za-z0-9_-]{12,}\b/,
   /-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----/,
 ]
-
-type TaskContext = {
-  id: string
-  title: string
-  project: string
-  priority: "High" | "Medium" | "Low"
-  dueDate: string
-  completed: boolean
-  tags: string[]
-}
-
-type ProjectContext = { id: string; name: string; dueDate: string }
-type EventContext = { id: string; title: string; date: string; time: string }
-type NoteContext = { id: string; title: string; content: string; contentTruncated: boolean; updatedAt: number | null }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value)
@@ -266,92 +270,41 @@ function parseAssistantResponse(
   return { reply: content.trim(), actions: [] as ChatAction[] }
 }
 
-type GeminiContent = {
-  role: "user" | "model"
-  parts: { text: string }[]
-}
-
-function buildGeminiContents(
-  history: { role: "user" | "assistant"; content: string }[],
-  message: string,
-): GeminiContent[] {
-  const contents: GeminiContent[] = []
-  const push = (role: "user" | "model", text: string) => {
-    const last = contents[contents.length - 1]
-    if (last && last.role === role) {
-      last.parts[0].text = `${last.parts[0].text}\n\n${text}`
-    } else {
-      contents.push({ role, parts: [{ text }] })
-    }
+function geminiFailureResponse(failure: GeminiFailure) {
+  const noStore = { "Cache-Control": "private, no-store" }
+  if (failure.kind === "timeout") {
+    console.warn(
+      `[chat] returning 504 timeout response after ${failure.totalDurationMs}ms (model=${failure.model}, attempts=${failure.attempts}, retries=${failure.retries}, fallback=${failure.usedFallback})`,
+    )
+    return Response.json({ error: slowResponseMessage }, { status: 504, headers: noStore })
   }
-  for (const item of history) {
-    push(item.role === "assistant" ? "model" : "user", item.content)
-  }
-  push("user", message)
-  // Gemini requires the first content turn to be from the user.
-  while (contents.length > 0 && contents[0].role === "model") {
-    contents.shift()
-  }
-  return contents
-}
 
-function buildSystemInstruction(
-  tasks: TaskContext[],
-  projects: ProjectContext[],
-  events: EventContext[],
-  notes: NoteContext[],
-) {
-  const dateContext = getPromptDateContext()
-  const dateTable = dateContext.rows
-    .slice(1)
-    .map((row) => `${row.key} (${row.weekday})${row.note ? ` - ${row.note}` : ""}`)
-    .join("\n")
-
-  return `Kamu adalah asisten produktivitas Noteaa. Jawab dalam bahasa Indonesia dengan ramah, jelas, dan praktis. Kamu bisa membaca dan mengelola data Tugas, Kalender (acara), Project, dan Catatan pengguna. Dashboard dan Analytics adalah ringkasan otomatis dari data tersebut; ubah data sumbernya agar ringkasannya ikut berubah. Jangan mengarang data yang tidak tersedia. Semua perubahan harus berupa usulan dan baru diterapkan setelah pengguna menekan tombol konfirmasi.
-
-Gaya jawaban pada field "reply":
-- Ringkas dan ramah, maksimal 3 kalimat, langsung ke inti.
-- Jangan pernah menyebut kata "JSON", "schema", "action", "format", atau detail teknis lain di field reply.
-- Jangan menggandakan nama item dalam satu kalimat konfirmasi. Contoh buruk: "Tugas DevOps 'Tugas DevOps' telah dibuat." Contoh baik: "Usulan menambahkan tugas 'DevOps' sudah siap untuk kamu konfirmasi."
-- Saat menyebut tanggal di reply, gunakan format Indonesia yang mudah dibaca (misalnya "13 Nov 2026" atau "Kamis, 13 Nov 2026"), walaupun field actions memakai YYYY-MM-DD.
-- Jika ada usulan perubahan, sampaikan bahwa pengguna bisa meninjau dan mengonfirmasinya lewat kartu konfirmasi.
-
-Format keluaran: balas HANYA JSON valid dengan bentuk {"reply":"jawaban singkat untuk pengguna","actions":[...]}. Gunakan actions [] jika tidak perlu mengubah data. Jenis tindakan:
-- {"type":"create_task","title":"...","project":"nama project atau string kosong","priority":"High|Medium|Low","dueDate":"YYYY-MM-DD atau string kosong","tags":[]}
-- {"type":"update_task","taskId":"ID tugas persis dari konteks","updates":{"title":"...","project":"...","priority":"High|Medium|Low","dueDate":"YYYY-MM-DD atau string kosong","tags":[],"completed":false}}. Sertakan hanya field yang memang perlu diubah. Jangan usulkan taskId yang tidak ada.
-- {"type":"delete_task","taskId":"ID tugas persis dari konteks"}
-- {"type":"create_project","name":"...","dueDate":"YYYY-MM-DD atau string kosong"}
-- {"type":"update_project","projectId":"ID project persis dari konteks","updates":{"name":"...","dueDate":"YYYY-MM-DD atau string kosong"}}
-- {"type":"delete_project","projectId":"ID project persis dari konteks"}
-- {"type":"create_event","title":"...","date":"YYYY-MM-DD","time":"HH:mm atau string kosong"}
-- {"type":"update_event","eventId":"ID acara persis dari konteks","updates":{"title":"...","date":"YYYY-MM-DD","time":"HH:mm atau string kosong"}}
-- {"type":"delete_event","eventId":"ID acara persis dari konteks"}
-- {"type":"create_note","title":"...","content":"..."}
-- {"type":"update_note","noteId":"ID catatan persis dari konteks","updates":{"title":"...","content":"..."}}
-- {"type":"delete_note","noteId":"ID catatan persis dari konteks"}
-
-Aturan tindakan:
-- Maksimal 8 tindakan per jawaban.
-- Tindakan hapus hanya boleh diusulkan jika pengguna secara jelas meminta penghapusan, dan harus menyebut item yang tepat berdasarkan ID/konteks. Jangan pernah menghapus data untuk menafsirkan permintaan yang ambigu.
-- Jika ada beberapa item yang cocok atau detail penting belum jelas, tanyakan dahulu dan gunakan actions [].
-- Jangan mengubah data hanya untuk permintaan informasi.
-
-Tanggal dan waktu (zona Asia/Jakarta):
-Tanggal hari ini: ${dateContext.today} (${dateContext.todayName})
-Tabel tanggal 14 hari ke depan (YYYY-MM-DD dan nama hari):
-${dateTable}
-Gunakan tabel di atas untuk menafsirkan "hari ini", "besok", "lusa", "Kamis depan", "minggu depan", dan sejenisnya. Jika pengguna tidak menyebut tanggal untuk sebuah tugas atau acara, kosongkan field tanggal terkait.
-
-Data pengguna saat ini:
-Tugas pengguna:
-${JSON.stringify(tasks)}
-Project pengguna:
-${JSON.stringify(projects)}
-Acara kalender pengguna:
-${JSON.stringify(events)}
-Catatan pengguna (judul dan isi; contentTruncated=true berarti isi dipotong):
-${JSON.stringify(notes)}
-Jika isi catatan kosong, beri tahu bahwa catatan tersebut memang belum memiliki isi. Jangan mengarang isi catatan. Jika isi terpotong, sampaikan bahwa yang ditampilkan hanya sebagian isi.`
+  const detail = failure.detail ?? ""
+  const upstreamStatus = failure.kind === "http" ? failure.httpStatus : undefined
+  const apiKeyRejected =
+    failure.apiReason === "API_KEY_INVALID" ||
+    failure.apiReason === "API_KEY_EXPIRED" ||
+    failure.apiReason === "API_KEY_SERVICE_BLOCKED" ||
+    failure.apiStatus === "UNAUTHENTICATED" ||
+    /api key (?:not valid|invalid|expired)/i.test(detail)
+  const error = apiKeyRejected
+    ? "Konfigurasi API AI ditolak. Periksa GEMINI_API_KEY di environment server."
+    : upstreamStatus === 400
+      ? "Permintaan ke layanan AI tidak valid. Coba lagi atau periksa konfigurasi model."
+      : upstreamStatus === 401 || upstreamStatus === 403
+        ? "Konfigurasi API AI ditolak. Periksa GEMINI_API_KEY di environment server."
+        : upstreamStatus === 404
+          ? "Model AI tidak ditemukan atau sedang tidak tersedia. Periksa GEMINI_MODEL."
+          : upstreamStatus === 429
+            ? "Batas penggunaan AI tercapai. Tunggu sebentar lalu coba lagi."
+            : upstreamStatus === 503
+              ? "Layanan AI sedang sibuk dan model cadangan juga belum berhasil. Coba lagi sebentar lagi."
+              : upstreamStatus && upstreamStatus >= 500
+                ? "Layanan AI sedang bermasalah. Coba lagi nanti."
+                : failure.kind !== "http"
+                  ? "Layanan AI sedang bermasalah. Coba lagi nanti."
+                  : "Permintaan AI ditolak. Periksa konfigurasi model lalu coba lagi."
+  return Response.json({ error }, { status: upstreamStatus === 429 ? 429 : 502, headers: noStore })
 }
 
 function isSameOrigin(request: Request) {
@@ -406,7 +359,8 @@ export async function POST(request: Request) {
       { status: 503 },
     )
   }
-  const model = (process.env.GEMINI_MODEL || "gemini-3.8-flash").trim().replace(/^models\//, "") || "gemini-3.8-flash"
+  const primaryModel = resolveGeminiModelName(process.env.GEMINI_MODEL, DEFAULT_GEMINI_MODEL)
+  const fallbackModel = resolveGeminiModelName(process.env.GEMINI_FALLBACK_MODEL, DEFAULT_GEMINI_FALLBACK_MODEL)
 
   try {
     const [historySnapshot, tasksSnapshot, projectsSnapshot, eventsSnapshot, notesSnapshot] = await Promise.all([
@@ -431,6 +385,10 @@ export async function POST(request: Request) {
     if (latestHistoryItem && latestHistoryItem.role === "user" && latestHistoryItem.content.trim() === trimmedMessage) {
       history.pop()
     }
+    const compactHistory = history.map((item) => ({
+      role: item.role,
+      content: item.content.slice(0, historyContentLimit),
+    }))
     const tasks: TaskContext[] = tasksSnapshot.docs.map((document) => {
       const data = document.data()
       return {
@@ -477,152 +435,38 @@ export async function POST(request: Request) {
 
     const contextLoadedAt = Date.now()
     console.info(
-      `[chat] context loaded in ${contextLoadedAt - requestStartedAt}ms (history=${history.length}, tasks=${tasks.length}, projects=${projects.length}, events=${events.length}, notes=${notes.length})`,
+      `[chat] context loaded in ${contextLoadedAt - requestStartedAt}ms (history=${compactHistory.length}, tasks=${tasks.length}, projects=${projects.length}, events=${events.length}, notes=${notes.length}, primaryModel=${primaryModel}, fallbackModel=${fallbackModel})`,
     )
 
-    const contents = buildGeminiContents(history, trimmedMessage)
-    const systemInstruction = { parts: [{ text: buildSystemInstruction(tasks, projects, events, notes) }] }
-    const generationConfig = {
-      responseMimeType: "application/json",
-      temperature: 0.4,
-      maxOutputTokens: 8192,
-    }
-    const geminiUrl = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`
-
-    const controller = new AbortController()
-    const timeoutId = setTimeout(() => controller.abort(), geminiTimeoutMs)
-    let response: Response
-    try {
-      const callGemini = (withThinkingLevel: boolean) =>
-        fetch(geminiUrl, {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            "x-goog-api-key": apiKey,
-          },
-          body: JSON.stringify({
-            systemInstruction,
-            contents,
-            generationConfig: withThinkingLevel
-              ? { ...generationConfig, thinkingConfig: { thinkingLevel: "LOW" } }
-              : generationConfig,
-          }),
-          signal: controller.signal,
-        })
-
-      response = await callGemini(true)
-      if (response.status === 400) {
-        const errorText = await response
-          .clone()
-          .text()
-          .catch(() => "")
-        if (/think/i.test(errorText)) {
-          console.warn(
-            `Gemini rejected thinkingConfig for model=${model}; retrying without thinkingConfig.`,
-          )
-          response = await callGemini(false)
-        }
-      }
-    } finally {
-      clearTimeout(timeoutId)
-    }
-    console.info(
-      `[chat] Gemini responded with status ${response.status} in ${Date.now() - contextLoadedAt}ms (model=${model})`,
-    )
-
-    if (!response.ok) {
-      let detail = ""
-      let detailStatus = ""
-      let detailReason = ""
-      try {
-        const errorBody: unknown = await response.json()
-        if (isRecord(errorBody) && isRecord(errorBody.error)) {
-          if (typeof errorBody.error.message === "string") {
-            detail = errorBody.error.message.slice(0, 500)
-          }
-          if (typeof errorBody.error.status === "string") {
-            detailStatus = errorBody.error.status
-          }
-          if (Array.isArray(errorBody.error.details)) {
-            const reasonDetail = errorBody.error.details.find(
-              (item): item is { reason: string } => isRecord(item) && typeof item.reason === "string",
-            )
-            detailReason = reasonDetail?.reason ?? ""
-          }
-        }
-      } catch {
-        // Ignore malformed error payloads; the status code is enough to map the message.
-      }
-      console.error(
-        `Gemini request failed with status ${response.status}${detailStatus ? ` (${detailStatus}${detailReason ? `/${detailReason}` : ""})` : ""}${detail ? `: ${detail}` : ""}`,
-      )
-      const apiKeyRejected =
-        detailReason === "API_KEY_INVALID" ||
-        detailReason === "API_KEY_EXPIRED" ||
-        detailReason === "API_KEY_SERVICE_BLOCKED" ||
-        detailStatus === "UNAUTHENTICATED" ||
-        /api key (?:not valid|invalid|expired)/i.test(detail)
-      const error = apiKeyRejected
-        ? "Konfigurasi API AI ditolak. Periksa GEMINI_API_KEY di environment server."
-        : response.status === 400
-          ? "Permintaan ke layanan AI tidak valid. Coba lagi atau periksa konfigurasi model."
-          : response.status === 401 || response.status === 403
-            ? "Konfigurasi API AI ditolak. Periksa GEMINI_API_KEY di environment server."
-            : response.status === 404
-              ? "Model AI tidak ditemukan atau sedang tidak tersedia. Periksa GEMINI_MODEL."
-              : response.status === 429
-                ? "Batas penggunaan AI tercapai. Tunggu sebentar lalu coba lagi."
-                : response.status >= 500
-                  ? "Layanan AI sedang bermasalah. Coba lagi nanti."
-                  : "Permintaan AI ditolak. Periksa konfigurasi model lalu coba lagi."
-      return Response.json({ error }, { status: response.status === 429 ? 429 : 502 })
+    const geminiResult = await callGemini({
+      apiKey,
+      primaryModel,
+      fallbackModel,
+      systemInstruction: buildSystemInstruction(tasks, projects, events, notes),
+      contents: buildGeminiContents(compactHistory, trimmedMessage),
+      maxOutputTokens,
+    })
+    if (!geminiResult.ok) {
+      return geminiFailureResponse(geminiResult)
     }
 
-    const result: unknown = await response.json()
-    const firstCandidate =
-      isRecord(result) && Array.isArray(result.candidates) && isRecord(result.candidates[0])
-        ? result.candidates[0]
-        : null
-    const finishReason =
-      firstCandidate && typeof firstCandidate.finishReason === "string"
-        ? firstCandidate.finishReason
-        : undefined
-    const promptBlockReason =
-      isRecord(result) &&
-      isRecord(result.promptFeedback) &&
-      typeof result.promptFeedback.blockReason === "string" &&
-      result.promptFeedback.blockReason !== "BLOCK_REASON_UNSPECIFIED"
-        ? result.promptFeedback.blockReason
-        : undefined
+    const { content, finishReason, promptBlockReason } = geminiResult
+    const noStore = { "Cache-Control": "private, no-store" }
 
     if (promptBlockReason || (finishReason && BLOCKED_FINISH_REASONS.has(finishReason))) {
       console.error(
-        `Gemini response was blocked (finishReason=${finishReason ?? "none"}, blockReason=${promptBlockReason ?? "none"}).`,
+        `Gemini response was blocked (model=${geminiResult.model}, finishReason=${finishReason ?? "none"}, blockReason=${promptBlockReason ?? "none"}).`,
       )
       return Response.json(
         { error: "Permintaan diblokir oleh filter keamanan AI. Coba ubah kalimatmu lalu kirim lagi." },
-        { status: 502 },
+        { status: 502, headers: noStore },
       )
     }
 
-    let content = ""
-    if (
-      firstCandidate &&
-      isRecord(firstCandidate.content) &&
-      Array.isArray(firstCandidate.content.parts)
-    ) {
-      content = firstCandidate.content.parts
-        .filter(
-          (part): part is { text: string } =>
-            isRecord(part) && typeof part.text === "string" && part.thought !== true,
-        )
-        .map((part) => part.text)
-        .join("")
-        .trim()
-    }
-
     if (!content) {
-      console.error(`Gemini returned an empty response (finishReason=${finishReason ?? "unknown"}).`)
+      console.error(
+        `Gemini returned an empty response (model=${geminiResult.model}, finishReason=${finishReason ?? "unknown"}, promptTokens=${geminiResult.usage.promptTokens}, outputTokens=${geminiResult.usage.outputTokens}, thoughtTokens=${geminiResult.usage.thoughtTokens}).`,
+      )
       return Response.json(
         {
           error:
@@ -630,26 +474,27 @@ export async function POST(request: Request) {
               ? "Jawaban AI terlalu panjang sehingga terpotong. Coba minta yang lebih singkat."
               : "Asisten AI tidak memberikan jawaban. Coba lagi.",
         },
-        { status: 502 },
+        { status: 502, headers: noStore },
       )
     }
 
     const assistantResponse = parseAssistantResponse(content, tasks, projects, events, notes)
-    return Response.json(assistantResponse, { headers: { "Cache-Control": "private, no-store" } })
+    return Response.json(assistantResponse, { headers: noStore })
   } catch (error) {
     if (error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError")) {
-      console.error(
-        `Gemini request timed out after ${Math.round(geminiTimeoutMs / 1000)} seconds (total ${Date.now() - requestStartedAt}ms).`,
-      )
+      console.error(`Request timed out after ${Date.now() - requestStartedAt}ms.`)
       return Response.json(
-        { error: "Layanan AI terlalu lama merespons. Coba lagi sebentar lagi." },
-        { status: 504 },
+        { error: slowResponseMessage },
+        { status: 504, headers: { "Cache-Control": "private, no-store" } },
       )
     }
     console.error(
       `Failed to generate an AI response after ${Date.now() - requestStartedAt}ms.`,
       error instanceof Error ? error.message : "Unknown error",
     )
-    return Response.json({ error: "Asisten AI sedang bermasalah. Coba lagi nanti." }, { status: 502 })
+    return Response.json(
+      { error: "Asisten AI sedang bermasalah. Coba lagi nanti." },
+      { status: 502, headers: { "Cache-Control": "private, no-store" } },
+    )
   }
 }

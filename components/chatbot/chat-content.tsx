@@ -40,6 +40,8 @@ type UiMessage = {
 }
 
 const MAX_MESSAGE_LENGTH = 4_000
+const SLOW_RESPONSE_MESSAGE = "Asisten sedang lambat, coba lagi"
+const ASSISTANT_TIMEOUT_MS = 75_000
 
 const suggestionChips = [
   "Apa saja tugas saya hari ini?",
@@ -253,7 +255,7 @@ export function ChatContent() {
       setSendError(null)
       setFailedMessage(null)
       const controller = new AbortController()
-      const timeoutId = setTimeout(() => controller.abort(), 55_000)
+      const timeoutId = setTimeout(() => controller.abort(), ASSISTANT_TIMEOUT_MS)
       try {
         const response = await fetch("/api/chat", {
           method: "POST",
@@ -268,15 +270,18 @@ export function ChatContent() {
           payload = null
         }
         if (!response.ok) {
-          const errorMessage =
+          const serverError =
             typeof payload === "object" &&
             payload !== null &&
             "error" in payload &&
             typeof payload.error === "string"
               ? payload.error
-              : "Asisten AI sedang bermasalah. Coba lagi nanti."
+              : null
+          const errorMessage =
+            response.status === 504 ? SLOW_RESPONSE_MESSAGE : serverError || SLOW_RESPONSE_MESSAGE
           setSendError(errorMessage)
           setFailedMessage(text)
+          setInput((current) => (current ? current : text))
           toast.error(errorMessage)
           return
         }
@@ -295,10 +300,10 @@ export function ChatContent() {
             ? (payload.actions as ChatAction[])
             : []
         if (!reply.trim()) {
-          const message = "Asisten AI tidak memberikan jawaban. Coba lagi."
-          setSendError(message)
+          setSendError(SLOW_RESPONSE_MESSAGE)
           setFailedMessage(text)
-          toast.error(message)
+          setInput((current) => (current ? current : text))
+          toast.error(SLOW_RESPONSE_MESSAGE)
           return
         }
         const created = (await addMessage({
@@ -310,16 +315,12 @@ export function ChatContent() {
         if (messageId && actions.length > 0) {
           setProposals((previous) => ({ ...previous, [messageId]: { actions, applying: false } }))
         }
-      } catch (error) {
-        const message =
-          error instanceof Error && error.name === "AbortError"
-            ? "Layanan AI terlalu lama merespons. Coba lagi sebentar lagi."
-            : error instanceof Error && error.message
-              ? error.message
-              : "Tidak dapat terhubung ke layanan AI. Periksa koneksi lalu coba lagi."
-        setSendError(message)
+        setInput((current) => (current.trim() === text ? "" : current))
+      } catch {
+        setSendError(SLOW_RESPONSE_MESSAGE)
         setFailedMessage(text)
-        toast.error(message)
+        setInput((current) => (current ? current : text))
+        toast.error(SLOW_RESPONSE_MESSAGE)
       } finally {
         clearTimeout(timeoutId)
         setSending(false)
