@@ -1,5 +1,8 @@
+import type { Metadata } from "next"
 import { SignIn } from "@clerk/nextjs"
 import Link from "next/link"
+
+export const metadata: Metadata = { title: "Masuk" }
 
 export default function SignInPage() {
   return (

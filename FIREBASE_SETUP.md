@@ -20,7 +20,7 @@ Never commit a service-account key or put its private key in a `NEXT_PUBLIC_*` v
 
 ## Configure the AI chatbot
 
-The chatbot uses OpenRouter through the authenticated `/api/chat` server endpoint. Add `OPENROUTER_API_KEY` to the server environment and optionally set `OPENROUTER_MODEL` (defaults to `openrouter/free`). Keep the key private: do not use a `NEXT_PUBLIC_*` variable or commit it. The server sends only the signed-in user's recent chat history and current message to OpenRouter.
+The chatbot uses the Google Gemini API through the authenticated `/api/chat` server endpoint. Create an API key in Google AI Studio, add it as the server-only environment variable `GEMINI_API_KEY`, and optionally set `GEMINI_MODEL` (defaults to `gemini-3.8-flash`). Keep the key private: never use a `NEXT_PUBLIC_*` variable and never commit it. The server sends only the signed-in user's recent chat history, their current message, and a compact summary of their tasks, projects, events, and notes to Gemini; proposed changes are only applied after the user confirms them in the UI. If `GEMINI_API_KEY` is missing the rest of the app keeps working and the chatbot shows that AI is not configured yet.
 
 ## User data layout
 

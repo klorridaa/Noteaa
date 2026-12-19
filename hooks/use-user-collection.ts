@@ -15,13 +15,25 @@ type CollectionState<T> = {
   error: string | null
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+}
+
+async function readErrorMessage(response: Response, fallback: string) {
+  try {
+    const body: unknown = await response.json()
+    if (isRecord(body) && typeof body.error === "string" && body.error.trim()) {
+      return body.error
+    }
+  } catch {
+    // Ignore non-JSON error bodies and use the friendly fallback below.
+  }
+  return response.status === 401 ? "Sesi login berakhir. Silakan masuk kembali." : fallback
+}
+
 async function readResponse<T>(response: Response): Promise<T> {
   if (!response.ok) {
-    throw new Error(
-      response.status === 401
-        ? "Sesi login berakhir. Silakan masuk kembali."
-        : "Data belum bisa dimuat. Silakan coba lagi nanti.",
-    )
+    throw new Error(await readErrorMessage(response, "Data belum bisa dimuat. Silakan coba lagi nanti."))
   }
   return response.json() as Promise<T>
 }
@@ -35,6 +47,7 @@ export function useUserCollection<T extends UserDocument>(collectionName: string
     loading: true,
     error: null,
   })
+  const [reloadNonce, setReloadNonce] = useState(0)
 
   const reload = useCallback(async () => {
     if (!userId || !isSignedIn) throw new Error("Sesi login berakhir. Silakan masuk kembali.")
@@ -52,19 +65,27 @@ export function useUserCollection<T extends UserDocument>(collectionName: string
     }
 
     let active = true
-    setState({ userId, items: [], loading: true, error: null })
+    setState((previous) => ({
+      userId,
+      items: previous.userId === userId ? previous.items : [],
+      loading: true,
+      error: null,
+    }))
 
     void reload()
       .then((items) => {
         if (active) setState({ userId, items, loading: false, error: null })
       })
-      .catch(() => {
+      .catch((error: unknown) => {
         if (active) {
           setState({
             userId,
             items: [],
             loading: false,
-            error: "Data belum bisa dimuat. Silakan coba lagi nanti.",
+            error:
+              error instanceof Error && error.message
+                ? error.message
+                : "Data belum bisa dimuat. Silakan coba lagi nanti.",
           })
         }
       })
@@ -72,7 +93,11 @@ export function useUserCollection<T extends UserDocument>(collectionName: string
     return () => {
       active = false
     }
-  }, [isLoaded, isSignedIn, reload, userId])
+  }, [isLoaded, isSignedIn, reload, reloadNonce, userId])
+
+  const refresh = useCallback(() => {
+    setReloadNonce((value) => value + 1)
+  }, [])
 
   const ensureSession = useCallback(() => {
     if (!isLoaded || !isSignedIn || !userId) {
@@ -90,16 +115,21 @@ export function useUserCollection<T extends UserDocument>(collectionName: string
         body: data === undefined ? undefined : JSON.stringify(data),
       })
       if (!response.ok) {
-        throw new Error(
-          response.status === 401
-            ? "Sesi login berakhir. Silakan masuk kembali."
-            : "Data gagal disimpan. Silakan coba lagi nanti.",
-        )
+        throw new Error(await readErrorMessage(response, "Data gagal disimpan. Silakan coba lagi nanti."))
+      }
+
+      let responseBody: unknown
+      if (response.status !== 204) {
+        try {
+          responseBody = await response.json()
+        } catch {
+          responseBody = undefined
+        }
       }
 
       const items = await reload()
       setState({ userId, items, loading: false, error: null })
-      return response.status === 204 ? undefined : response.json()
+      return responseBody
     },
     [ensureSession, reload, userId],
   )
@@ -138,6 +168,7 @@ export function useUserCollection<T extends UserDocument>(collectionName: string
     loading: !isLoaded || (!isCurrentUser && Boolean(userId)) || (isCurrentUser && state.loading),
     error: isCurrentUser ? state.error : null,
     ready: isLoaded && Boolean(isSignedIn && userId),
+    refresh,
     addItem,
     updateItem,
     setItem,

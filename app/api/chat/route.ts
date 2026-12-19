@@ -3,6 +3,7 @@ import {
   getUserCollection,
 } from "@/lib/user-data-api"
 import type { ChatAction } from "@/lib/chat-actions"
+import { getPromptDateContext } from "@/lib/date"
 
 export const runtime = "nodejs"
 
@@ -13,9 +14,9 @@ const notesContextLimit = 12
 const noteContentLimit = 4_000
 
 const sensitiveMessagePatterns = [
-  /\b(?:CLERK_SECRET_KEY|OPENROUTER_API_KEY|FIREBASE_ADMIN_PRIVATE_KEY|NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY)\s*=/i,
+  /\b(?:CLERK_SECRET_KEY|GEMINI_API_KEY|FIREBASE_ADMIN_PRIVATE_KEY|NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY)\s*=/i,
+  /\bAIza[0-9A-Za-z_-]{16,}\b/,
   /\bsk_(?:test|live)_[A-Za-z0-9_-]{12,}\b/,
-  /\bsk-or-v1-[A-Fa-f0-9]{32,}\b/,
   /-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----/,
 ]
 
@@ -262,10 +263,103 @@ function parseAssistantResponse(
   return { reply: content.trim(), actions: [] as ChatAction[] }
 }
 
+type GeminiContent = {
+  role: "user" | "model"
+  parts: { text: string }[]
+}
+
+function buildGeminiContents(
+  history: { role: "user" | "assistant"; content: string }[],
+  message: string,
+): GeminiContent[] {
+  const contents: GeminiContent[] = []
+  const push = (role: "user" | "model", text: string) => {
+    const last = contents[contents.length - 1]
+    if (last && last.role === role) {
+      last.parts[0].text = `${last.parts[0].text}\n\n${text}`
+    } else {
+      contents.push({ role, parts: [{ text }] })
+    }
+  }
+  for (const item of history) {
+    push(item.role === "assistant" ? "model" : "user", item.content)
+  }
+  push("user", message)
+  return contents
+}
+
+function buildSystemInstruction(
+  tasks: TaskContext[],
+  projects: ProjectContext[],
+  events: EventContext[],
+  notes: NoteContext[],
+) {
+  const dateContext = getPromptDateContext()
+  const dateTable = dateContext.rows
+    .slice(1)
+    .map((row) => `${row.key} (${row.weekday})${row.note ? ` - ${row.note}` : ""}`)
+    .join("\n")
+
+  return `Kamu adalah asisten produktivitas Noteaa. Jawab dalam bahasa Indonesia dengan ramah, jelas, dan praktis. Kamu bisa membaca dan mengelola data Tugas, Kalender (acara), Project, dan Catatan pengguna. Dashboard dan Analytics adalah ringkasan otomatis dari data tersebut; ubah data sumbernya agar ringkasannya ikut berubah. Jangan mengarang data yang tidak tersedia. Semua perubahan harus berupa usulan dan baru diterapkan setelah pengguna menekan tombol konfirmasi.
+
+Gaya jawaban pada field "reply":
+- Ringkas dan ramah, maksimal 3 kalimat, langsung ke inti.
+- Jangan pernah menyebut kata "JSON", "schema", "action", "format", atau detail teknis lain di field reply.
+- Jangan menggandakan nama item dalam satu kalimat konfirmasi. Contoh buruk: "Tugas DevOps 'Tugas DevOps' telah dibuat." Contoh baik: "Usulan menambahkan tugas 'DevOps' sudah siap untuk kamu konfirmasi."
+- Saat menyebut tanggal di reply, gunakan format Indonesia yang mudah dibaca (misalnya "13 Nov 2026" atau "Kamis, 13 Nov 2026"), walaupun field actions memakai YYYY-MM-DD.
+- Jika ada usulan perubahan, sampaikan bahwa pengguna bisa meninjau dan mengonfirmasinya lewat kartu konfirmasi.
+
+Format keluaran: balas HANYA JSON valid dengan bentuk {"reply":"jawaban singkat untuk pengguna","actions":[...]}. Gunakan actions [] jika tidak perlu mengubah data. Jenis tindakan:
+- {"type":"create_task","title":"...","project":"nama project atau string kosong","priority":"High|Medium|Low","dueDate":"YYYY-MM-DD atau string kosong","tags":[]}
+- {"type":"update_task","taskId":"ID tugas persis dari konteks","updates":{"title":"...","project":"...","priority":"High|Medium|Low","dueDate":"YYYY-MM-DD atau string kosong","tags":[],"completed":false}}. Sertakan hanya field yang memang perlu diubah. Jangan usulkan taskId yang tidak ada.
+- {"type":"delete_task","taskId":"ID tugas persis dari konteks"}
+- {"type":"create_project","name":"...","dueDate":"YYYY-MM-DD atau string kosong"}
+- {"type":"update_project","projectId":"ID project persis dari konteks","updates":{"name":"...","dueDate":"YYYY-MM-DD atau string kosong"}}
+- {"type":"delete_project","projectId":"ID project persis dari konteks"}
+- {"type":"create_event","title":"...","date":"YYYY-MM-DD","time":"HH:mm atau string kosong"}
+- {"type":"update_event","eventId":"ID acara persis dari konteks","updates":{"title":"...","date":"YYYY-MM-DD","time":"HH:mm atau string kosong"}}
+- {"type":"delete_event","eventId":"ID acara persis dari konteks"}
+- {"type":"create_note","title":"...","content":"..."}
+- {"type":"update_note","noteId":"ID catatan persis dari konteks","updates":{"title":"...","content":"..."}}
+- {"type":"delete_note","noteId":"ID catatan persis dari konteks"}
+
+Aturan tindakan:
+- Maksimal 8 tindakan per jawaban.
+- Tindakan hapus hanya boleh diusulkan jika pengguna secara jelas meminta penghapusan, dan harus menyebut item yang tepat berdasarkan ID/konteks. Jangan pernah menghapus data untuk menafsirkan permintaan yang ambigu.
+- Jika ada beberapa item yang cocok atau detail penting belum jelas, tanyakan dahulu dan gunakan actions [].
+- Jangan mengubah data hanya untuk permintaan informasi.
+
+Tanggal dan waktu (zona Asia/Jakarta):
+Tanggal hari ini: ${dateContext.today} (${dateContext.todayName})
+Tabel tanggal 14 hari ke depan (YYYY-MM-DD dan nama hari):
+${dateTable}
+Gunakan tabel di atas untuk menafsirkan "hari ini", "besok", "lusa", "Kamis depan", "minggu depan", dan sejenisnya. Jika pengguna tidak menyebut tanggal untuk sebuah tugas atau acara, kosongkan field tanggal terkait.
+
+Data pengguna saat ini:
+Tugas pengguna:
+${JSON.stringify(tasks)}
+Project pengguna:
+${JSON.stringify(projects)}
+Acara kalender pengguna:
+${JSON.stringify(events)}
+Catatan pengguna (judul dan isi; contentTruncated=true berarti isi dipotong):
+${JSON.stringify(notes)}
+Jika isi catatan kosong, beri tahu bahwa catatan tersebut memang belum memiliki isi. Jangan mengarang isi catatan. Jika isi terpotong, sampaikan bahwa yang ditampilkan hanya sebagian isi.`
+}
+
 function isSameOrigin(request: Request) {
   const origin = request.headers.get("origin")
   return !origin || origin === new URL(request.url).origin
 }
+
+const BLOCKED_FINISH_REASONS = new Set([
+  "SAFETY",
+  "RECITATION",
+  "BLOCKLIST",
+  "PROHIBITED_CONTENT",
+  "SPII",
+  "IMAGE_SAFETY",
+])
 
 export async function POST(request: Request) {
   const userId = await getAuthenticatedUserId()
@@ -293,11 +387,12 @@ export async function POST(request: Request) {
     )
   }
 
-  const apiKey = process.env.OPENROUTER_API_KEY
+  const apiKey = process.env.GEMINI_API_KEY?.trim()
   if (!apiKey) {
-    console.error("OpenRouter is not configured: OPENROUTER_API_KEY is missing.")
+    console.error("Gemini is not configured: GEMINI_API_KEY is missing.")
     return Response.json({ error: "Layanan AI belum dikonfigurasi." }, { status: 503 })
   }
+  const model = (process.env.GEMINI_MODEL || "gemini-3.8-flash").trim().replace(/^models\//, "") || "gemini-3.8-flash"
 
   try {
     const [historySnapshot, tasksSnapshot, projectsSnapshot, eventsSnapshot, notesSnapshot] = await Promise.all([
@@ -359,90 +454,127 @@ export async function POST(request: Request) {
       }
     })
 
-    const response = await fetch("https://openrouter.ai/api/v1/chat/completions", {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-        "Content-Type": "application/json",
-        "HTTP-Referer": new URL(request.url).origin,
-        "X-Title": "Noteaa",
-      },
-      body: JSON.stringify({
-        model: process.env.OPENROUTER_MODEL || "openrouter/free",
-        messages: [
-          {
-            role: "system",
-            content: `Kamu adalah asisten produktivitas Noteaa. Jawab dalam bahasa Indonesia dengan ramah, jelas, dan praktis. Kamu bisa membaca dan mengelola data Tasks, Calendar (acara), Project, dan Notes pengguna. Dashboard dan Analytics adalah ringkasan otomatis dari data tersebut; ubah data sumbernya agar ringkasannya ikut berubah. Jangan mengarang data yang tidak tersedia. Semua perubahan harus berupa usulan JSON dan baru diterapkan setelah pengguna menekan tombol konfirmasi.
-
-Balas HANYA JSON valid dengan bentuk {"reply":"jawaban singkat untuk pengguna","actions":[...]}. Gunakan actions [] jika tidak perlu mengubah data. Jenis tindakan:
-- {"type":"create_task","title":"...","project":"nama project atau string kosong","priority":"High|Medium|Low","dueDate":"YYYY-MM-DD atau string kosong","tags":[]}
-- {"type":"update_task","taskId":"ID tugas persis dari konteks","updates":{"title":"...","project":"...","priority":"High|Medium|Low","dueDate":"YYYY-MM-DD atau string kosong","tags":[],"completed":false}}. Sertakan hanya field yang memang perlu diubah. Jangan usulkan taskId yang tidak ada.
-- {"type":"delete_task","taskId":"ID tugas persis dari konteks"}
-- {"type":"create_project","name":"...","dueDate":"YYYY-MM-DD atau string kosong"}
-- {"type":"update_project","projectId":"ID project persis dari konteks","updates":{"name":"...","dueDate":"YYYY-MM-DD atau string kosong"}}
-- {"type":"delete_project","projectId":"ID project persis dari konteks"}
-- {"type":"create_event","title":"...","date":"YYYY-MM-DD","time":"HH:mm atau string kosong"}
-- {"type":"update_event","eventId":"ID acara persis dari konteks","updates":{"title":"...","date":"YYYY-MM-DD","time":"HH:mm atau string kosong"}}
-- {"type":"delete_event","eventId":"ID acara persis dari konteks"}
-- {"type":"create_note","title":"...","content":"..."}
-- {"type":"update_note","noteId":"ID catatan persis dari konteks","updates":{"title":"...","content":"..."}}
-- {"type":"delete_note","noteId":"ID catatan persis dari konteks"}
-
-Maksimal 8 tindakan per jawaban. Tindakan hapus hanya boleh diusulkan jika pengguna secara jelas meminta penghapusan, dan harus menyebut item yang tepat berdasarkan ID/konteks. Jangan pernah menghapus data untuk menafsirkan permintaan yang ambigu. Jika ada beberapa item yang cocok atau detail penting belum jelas, tanyakan dahulu dan gunakan actions []. Jangan mengubah data hanya untuk permintaan informasi.
-
-Tugas pengguna:\n${JSON.stringify(tasks)}\nProject pengguna:\n${JSON.stringify(projects)}\nAcara kalender pengguna:\n${JSON.stringify(events)}\nCatatan pengguna (judul dan isi; contentTruncated=true berarti isi dipotong):\n${JSON.stringify(notes)}\nJika isi catatan kosong, beri tahu bahwa catatan tersebut memang belum memiliki isi. Jangan mengarang isi catatan. Jika isi terpotong, sampaikan bahwa yang ditampilkan hanya sebagian isi.\nTanggal hari ini: ${new Date().toISOString().slice(0, 10)}`,
+    const response = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-goog-api-key": apiKey,
+        },
+        body: JSON.stringify({
+          systemInstruction: {
+            parts: [{ text: buildSystemInstruction(tasks, projects, events, notes) }],
           },
-          ...history,
-          { role: "user", content: message.trim() },
-        ],
-      }),
-      signal: AbortSignal.timeout(45_000),
-    })
+          contents: buildGeminiContents(history, message.trim()),
+          generationConfig: {
+            responseMimeType: "application/json",
+            temperature: 0.4,
+            maxOutputTokens: 2048,
+          },
+        }),
+        signal: AbortSignal.timeout(45_000),
+      },
+    )
 
     if (!response.ok) {
-      console.error("OpenRouter request failed with status:", response.status)
+      let detail = ""
+      try {
+        const errorBody: unknown = await response.json()
+        if (isRecord(errorBody) && isRecord(errorBody.error) && typeof errorBody.error.message === "string") {
+          detail = errorBody.error.message.slice(0, 500)
+        }
+      } catch {
+        // Ignore malformed error payloads; the status code is enough to map the message.
+      }
+      console.error(
+        `Gemini request failed with status ${response.status}${detail ? `: ${detail}` : ""}`,
+      )
       const error =
-        response.status === 401 || response.status === 403
-          ? "Konfigurasi API AI ditolak. Periksa OPENROUTER_API_KEY di environment deployment."
-          : response.status === 402
-            ? "Kredit atau saldo OpenRouter tidak mencukupi."
+        response.status === 400
+          ? "Permintaan ke layanan AI tidak valid. Coba lagi atau periksa konfigurasi model."
+          : response.status === 401 || response.status === 403
+            ? "Konfigurasi API AI ditolak. Periksa GEMINI_API_KEY di environment server."
             : response.status === 404
-              ? "Model AI tidak ditemukan atau sedang tidak tersedia. Periksa OPENROUTER_MODEL."
+              ? "Model AI tidak ditemukan atau sedang tidak tersedia. Periksa GEMINI_MODEL."
               : response.status === 429
                 ? "Batas penggunaan AI tercapai. Tunggu sebentar lalu coba lagi."
                 : response.status >= 500
-                  ? "Layanan OpenRouter sedang bermasalah. Coba lagi nanti."
+                  ? "Layanan AI sedang bermasalah. Coba lagi nanti."
                   : "Permintaan AI ditolak. Periksa konfigurasi model lalu coba lagi."
-      return Response.json({ error }, { status: 502 })
+      return Response.json({ error }, { status: response.status === 429 ? 429 : 502 })
     }
 
     const result: unknown = await response.json()
-    const content =
-      typeof result === "object" &&
-      result !== null &&
-      "choices" in result &&
-      Array.isArray(result.choices) &&
-      typeof result.choices[0] === "object" &&
-      result.choices[0] !== null &&
-      "message" in result.choices[0] &&
-      typeof result.choices[0].message === "object" &&
-      result.choices[0].message !== null &&
-      "content" in result.choices[0].message
-        ? result.choices[0].message.content
+    const firstCandidate =
+      isRecord(result) && Array.isArray(result.candidates) && isRecord(result.candidates[0])
+        ? result.candidates[0]
+        : null
+    const finishReason =
+      firstCandidate && typeof firstCandidate.finishReason === "string"
+        ? firstCandidate.finishReason
+        : undefined
+    const promptBlockReason =
+      isRecord(result) &&
+      isRecord(result.promptFeedback) &&
+      typeof result.promptFeedback.blockReason === "string" &&
+      result.promptFeedback.blockReason !== "BLOCK_REASON_UNSPECIFIED"
+        ? result.promptFeedback.blockReason
         : undefined
 
-    if (typeof content !== "string" || !content.trim()) {
-      console.error("OpenRouter returned an empty or unsupported response.")
-      return Response.json({ error: "Asisten AI tidak memberikan jawaban. Coba lagi." }, { status: 502 })
+    if (promptBlockReason || (finishReason && BLOCKED_FINISH_REASONS.has(finishReason))) {
+      console.error(
+        `Gemini response was blocked (finishReason=${finishReason ?? "none"}, blockReason=${promptBlockReason ?? "none"}).`,
+      )
+      return Response.json(
+        { error: "Permintaan diblokir oleh filter keamanan AI. Coba ubah kalimatmu lalu kirim lagi." },
+        { status: 502 },
+      )
+    }
+
+    let content = ""
+    if (
+      firstCandidate &&
+      isRecord(firstCandidate.content) &&
+      Array.isArray(firstCandidate.content.parts)
+    ) {
+      content = firstCandidate.content.parts
+        .filter(
+          (part): part is { text: string } =>
+            isRecord(part) && typeof part.text === "string" && part.thought !== true,
+        )
+        .map((part) => part.text)
+        .join("")
+        .trim()
+    }
+
+    if (!content) {
+      console.error(`Gemini returned an empty response (finishReason=${finishReason ?? "unknown"}).`)
+      return Response.json(
+        {
+          error:
+            finishReason === "MAX_TOKENS"
+              ? "Jawaban AI terlalu panjang sehingga terpotong. Coba minta yang lebih singkat."
+              : "Asisten AI tidak memberikan jawaban. Coba lagi.",
+        },
+        { status: 502 },
+      )
     }
 
     const assistantResponse = parseAssistantResponse(content, tasks, projects, events, notes)
     return Response.json(assistantResponse, { headers: { "Cache-Control": "private, no-store" } })
   } catch (error) {
-    console.error("Failed to generate an AI response.", error)
-    if (error instanceof Error && error.name === "TimeoutError") {
-      return Response.json({ error: "Layanan AI terlalu lama merespons. Coba lagi sebentar lagi." }, { status: 504 })
+    if (error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError")) {
+      console.error("Gemini request timed out after 45 seconds.")
+      return Response.json(
+        { error: "Layanan AI terlalu lama merespons. Coba lagi sebentar lagi." },
+        { status: 504 },
+      )
     }
+    console.error(
+      "Failed to generate an AI response.",
+      error instanceof Error ? error.message : "Unknown error",
+    )
     return Response.json({ error: "Asisten AI sedang bermasalah. Coba lagi nanti." }, { status: 502 })
   }
 }

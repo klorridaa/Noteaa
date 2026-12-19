@@ -1,48 +1,66 @@
 "use client"
+
+import { useState } from "react"
 import { useRouter } from "next/navigation"
 import { useClerk } from "@clerk/nextjs"
-import { Card } from "@/components/ui/card"
+import { Loader2, LogOut } from "lucide-react"
+import { toast } from "sonner"
+import { AppShell } from "@/components/app-shell"
 import { Button } from "@/components/ui/button"
-import { LogOut } from "lucide-react"
-import { Sidebar } from "@/components/dashboard/sidebar"
-import { Header } from "@/components/dashboard/header"
+import { Card } from "@/components/ui/card"
 
 export default function LogoutPage() {
   const router = useRouter()
   const { signOut } = useClerk()
+  const [busy, setBusy] = useState(false)
+
+  async function handleSignOut() {
+    if (busy) return
+    setBusy(true)
+    try {
+      await signOut({ redirectUrl: "/sign-in" })
+    } catch {
+      toast.error("Gagal keluar dari akun. Silakan coba lagi.")
+      setBusy(false)
+    }
+  }
 
   return (
-    <div className="flex min-h-screen bg-background">
-      <Sidebar />
-
-      <main className="flex-1 p-4 lg:p-6 lg:ml-64">
-        <Header title="Logout" description="Sign out of your Noteaa account." />
-
-        <div className="flex items-center justify-center min-h-[calc(100vh-100px)]">
-          <Card className="p-8 max-w-md w-full text-center space-y-6 animate-fade-in">
-            <div className="flex justify-center">
-              <div className="w-16 h-16 rounded-full bg-primary/10 flex items-center justify-center">
-                <LogOut className="w-8 h-8 text-primary" />
-              </div>
-            </div>
-            <div>
-              <h1 className="text-2xl font-bold text-foreground mb-2">Logout</h1>
-              <p className="text-muted-foreground">Are you sure you want to logout?</p>
-            </div>
-            <div className="flex gap-3">
-              <Button variant="outline" className="flex-1 bg-transparent" onClick={() => router.back()}>
-                Cancel
-              </Button>
-              <Button
-                className="flex-1 bg-primary hover:bg-primary/90"
-                onClick={() => signOut({ redirectUrl: "/sign-in" })}
-              >
-                Logout
-              </Button>
-            </div>
-          </Card>
-        </div>
-      </main>
-    </div>
+    <AppShell>
+      <div className="flex min-h-[60dvh] items-center justify-center">
+        <Card className="w-full max-w-md gap-5 rounded-2xl p-6 text-center shadow-card">
+          <div className="mx-auto flex size-16 items-center justify-center rounded-2xl bg-primary/12 text-primary">
+            <LogOut className="size-8" />
+          </div>
+          <div className="space-y-1.5">
+            <h2 className="text-xl font-bold text-foreground">Keluar dari Noteaa?</h2>
+            <p className="text-sm leading-relaxed text-muted-foreground">
+              Kamu perlu masuk kembali untuk melihat tugas, catatan, dan jadwalmu. Datamu tetap tersimpan aman.
+            </p>
+          </div>
+          <div className="flex flex-col-reverse gap-2 sm:flex-row">
+            <Button
+              type="button"
+              variant="outline"
+              className="flex-1"
+              onClick={() => router.back()}
+              disabled={busy}
+            >
+              Batal
+            </Button>
+            <Button
+              type="button"
+              variant="destructive"
+              className="flex-1"
+              onClick={() => void handleSignOut()}
+              disabled={busy}
+            >
+              {busy ? <Loader2 className="size-4 animate-spin" /> : <LogOut className="size-4" />}
+              {busy ? "Keluar..." : "Ya, keluar"}
+            </Button>
+          </div>
+        </Card>
+      </div>
+    </AppShell>
   )
 }

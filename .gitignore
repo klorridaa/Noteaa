@@ -1,28 +1,46 @@
 # See https://help.github.com/articles/ignoring-files/ for more about ignoring files.
 
-# dependencies
+# ===== Dependencies (tidak perlu di-upload, hasil `npm install`) =====
 /node_modules
 
-# next.js
+# ===== Build output & cache Next.js =====
 /.next/
 /out/
-
-# production
 /build
+/.turbo/
+/coverage/
+*.tsbuildinfo
+next-env.d.ts
 
-# debug
+# ===== Environment files — JANGAN pernah di-upload =====
+# Semua .env* diabaikan, KECUALI .env.example (template aman, hanya placeholder)
+.env
+.env.*
+!.env.example
+
+# ===== Logs =====
 npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
 .pnpm-debug.log*
+*.log
+firebase-debug.log
+firestore-debug.log
+ui-debug.log
 
-# env files
-.env
-.env.local
+# ===== Firebase / credentials =====
+.firebase/
+serviceAccount*.json
+serviceAccountKey*.json
+*.pem
 
-# vercel
+# ===== Vercel =====
 .vercel
 
-# typescript
-*.tsbuildinfo
-next-env.d.ts
+# ===== Editor & OS =====
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+*.swp
+*~

@@ -1,0 +1,631 @@
+"use client"
+
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import {
+  AlertCircle,
+  Bot,
+  Check,
+  Loader2,
+  Pencil,
+  Plus,
+  RefreshCw,
+  Send,
+  Sparkles,
+  Trash2,
+  X,
+} from "lucide-react"
+import { toast } from "sonner"
+import { ErrorState, ListSkeleton } from "@/components/shared/states"
+import { Button } from "@/components/ui/button"
+import { Textarea } from "@/components/ui/textarea"
+import { useUserCollection } from "@/hooks/use-user-collection"
+import type { ChatAction } from "@/lib/chat-actions"
+import { formatDateId, formatTimeId, isValidDateKey } from "@/lib/date"
+import { priorityLabel } from "@/lib/labels"
+import type { ChatRecord } from "@/lib/user-data"
+import { cn } from "@/lib/utils"
+
+type Proposal = {
+  actions: ChatAction[]
+  applying: boolean
+}
+
+type UiMessage = {
+  id: string
+  role: "user" | "assistant"
+  text: string
+  createdAt: number
+  local?: boolean
+}
+
+const MAX_MESSAGE_LENGTH = 4_000
+
+const suggestionChips = [
+  "Apa saja tugas saya hari ini?",
+  "Buat tugas Review desain besok dengan prioritas tinggi",
+  "Jadwalkan rapat tim Kamis depan pukul 10.00",
+  "Buat catatan tentang ide konten minggu ini",
+]
+
+function humanDate(value: string | undefined) {
+  if (!value) return "tanpa tenggat"
+  return isValidDateKey(value) ? formatDateId(value, "short") : value
+}
+
+function describeAction(action: ChatAction): {
+  kind: "create" | "update" | "delete"
+  title: string
+  detail: string
+} {
+  switch (action.type) {
+    case "create_task": {
+      const parts = [`Tugas "${action.title}"`]
+      if (action.project) parts.push(`project ${action.project}`)
+      parts.push(`prioritas ${priorityLabel(action.priority)}`)
+      if (action.dueDate) parts.push(`tenggat ${humanDate(action.dueDate)}`)
+      if (action.tags.length) parts.push(`tag ${action.tags.join(", ")}`)
+      return { kind: "create", title: "Tambah tugas", detail: parts.join(" · ") }
+    }
+    case "update_task": {
+      const changes: string[] = []
+      const updates = action.updates
+      if (updates.title !== undefined) changes.push(`judul menjadi "${updates.title}"`)
+      if (updates.project !== undefined) {
+        changes.push(updates.project ? `project menjadi ${updates.project}` : "project dikosongkan")
+      }
+      if (updates.priority !== undefined) changes.push(`prioritas menjadi ${priorityLabel(updates.priority)}`)
+      if (updates.dueDate !== undefined) {
+        changes.push(updates.dueDate ? `tenggat menjadi ${humanDate(updates.dueDate)}` : "tenggat dikosongkan")
+      }
+      if (updates.tags !== undefined) changes.push("tag diperbarui")
+      if (updates.completed !== undefined) {
+        changes.push(updates.completed ? "ditandai selesai" : "dibuka kembali menjadi aktif")
+      }
+      return {
+        kind: "update",
+        title: "Perbarui tugas",
+        detail: `"${action.taskTitle || "Tugas"}"${changes.length ? ` · ${changes.join(" · ")}` : ""}`,
+      }
+    }
+    case "delete_task":
+      return { kind: "delete", title: "Hapus tugas", detail: `"${action.taskTitle || "Tugas"}"` }
+    case "create_project":
+      return {
+        kind: "create",
+        title: "Tambah project",
+        detail: `Project "${action.name}"${action.dueDate ? ` · target ${humanDate(action.dueDate)}` : ""}`,
+      }
+    case "update_project": {
+      const changes: string[] = []
+      if (action.updates.name !== undefined) changes.push(`nama menjadi "${action.updates.name}"`)
+      if (action.updates.dueDate !== undefined) {
+        changes.push(
+          action.updates.dueDate ? `target menjadi ${humanDate(action.updates.dueDate)}` : "target dikosongkan",
+        )
+      }
+      return {
+        kind: "update",
+        title: "Perbarui project",
+        detail: `"${action.projectName || "Project"}"${changes.length ? ` · ${changes.join(" · ")}` : ""}`,
+      }
+    }
+    case "delete_project":
+      return { kind: "delete", title: "Hapus project", detail: `"${action.projectName || "Project"}"` }
+    case "create_event":
+      return {
+        kind: "create",
+        title: "Tambah acara",
+        detail: `Acara "${action.title}" · ${formatDateId(action.date, "long")}${
+          action.time ? ` pukul ${formatTimeId(action.time)}` : " · sepanjang hari"
+        }`,
+      }
+    case "update_event": {
+      const changes: string[] = []
+      if (action.updates.title !== undefined) changes.push(`nama menjadi "${action.updates.title}"`)
+      if (action.updates.date !== undefined) changes.push(`tanggal menjadi ${formatDateId(action.updates.date, "long")}`)
+      if (action.updates.time !== undefined) {
+        changes.push(action.updates.time ? `waktu menjadi pukul ${formatTimeId(action.updates.time)}` : "waktu dikosongkan")
+      }
+      return {
+        kind: "update",
+        title: "Perbarui acara",
+        detail: `"${action.eventTitle || "Acara"}"${changes.length ? ` · ${changes.join(" · ")}` : ""}`,
+      }
+    }
+    case "delete_event":
+      return { kind: "delete", title: "Hapus acara", detail: `"${action.eventTitle || "Acara"}"` }
+    case "create_note":
+      return { kind: "create", title: "Tambah catatan", detail: `Catatan "${action.title}"` }
+    case "update_note": {
+      const changes: string[] = []
+      if (action.updates.title !== undefined) changes.push(`judul menjadi "${action.updates.title}"`)
+      if (action.updates.content !== undefined) changes.push("isi diperbarui")
+      return {
+        kind: "update",
+        title: "Perbarui catatan",
+        detail: `"${action.noteTitle || "Catatan"}"${changes.length ? ` · ${changes.join(" · ")}` : ""}`,
+      }
+    }
+    case "delete_note":
+      return { kind: "delete", title: "Hapus catatan", detail: `"${action.noteTitle || "Catatan"}"` }
+  }
+}
+
+function ActionIcon({ kind }: { kind: "create" | "update" | "delete" }) {
+  if (kind === "create") return <Plus className="size-4" />
+  if (kind === "update") return <Pencil className="size-3.5" />
+  return <Trash2 className="size-3.5" />
+}
+
+function formatClock(timestamp: number) {
+  if (!Number.isFinite(timestamp)) return ""
+  try {
+    return new Date(timestamp).toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit" })
+  } catch {
+    return ""
+  }
+}
+
+export function ChatContent() {
+  const {
+    items: storedMessages,
+    loading: historyLoading,
+    error: historyError,
+    refresh: refreshHistory,
+    addItem: addMessage,
+  } = useUserCollection<ChatRecord>("chatMessages")
+
+  const [input, setInput] = useState("")
+  const [sending, setSending] = useState(false)
+  const [proposals, setProposals] = useState<Record<string, Proposal>>({})
+  const [sendError, setSendError] = useState<string | null>(null)
+  const [failedMessage, setFailedMessage] = useState<string | null>(null)
+  const [localMessages, setLocalMessages] = useState<UiMessage[]>([])
+  const bottomRef = useRef<HTMLDivElement | null>(null)
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null)
+
+  const messages: UiMessage[] = useMemo(() => {
+    const persisted: UiMessage[] = storedMessages
+      .filter(
+        (message): message is ChatRecord & { role: "user" | "assistant"; text: string } =>
+          (message.role === "user" || message.role === "assistant") && typeof message.text === "string",
+      )
+      .map((message) => ({
+        id: message.id,
+        role: message.role,
+        text: message.text,
+        createdAt: typeof message.createdAt === "number" ? message.createdAt : 0,
+      }))
+    return [...persisted, ...localMessages].sort((a, b) => a.createdAt - b.createdAt)
+  }, [localMessages, storedMessages])
+
+  const scrollToBottom = useCallback((instant = false) => {
+    const prefersReduced =
+      typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches
+    bottomRef.current?.scrollIntoView({
+      behavior: instant || prefersReduced ? "auto" : "smooth",
+      block: "end",
+    })
+  }, [])
+
+  useEffect(() => {
+    scrollToBottom(true)
+    // Only run once when history finishes loading for the first time.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [historyLoading])
+
+  useEffect(() => {
+    scrollToBottom()
+  }, [messages.length, proposals, sending, sendError, scrollToBottom])
+
+  const requestAssistant = useCallback(
+    async (text: string) => {
+      setSending(true)
+      setSendError(null)
+      setFailedMessage(null)
+      try {
+        const response = await fetch("/api/chat", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ message: text }),
+        })
+        let payload: unknown = null
+        try {
+          payload = await response.json()
+        } catch {
+          payload = null
+        }
+        if (!response.ok) {
+          const errorMessage =
+            typeof payload === "object" &&
+            payload !== null &&
+            "error" in payload &&
+            typeof payload.error === "string"
+              ? payload.error
+              : "Asisten AI sedang bermasalah. Coba lagi nanti."
+          setSendError(errorMessage)
+          setFailedMessage(text)
+          toast.error(errorMessage)
+          return
+        }
+        const reply =
+          typeof payload === "object" &&
+          payload !== null &&
+          "reply" in payload &&
+          typeof payload.reply === "string"
+            ? payload.reply
+            : ""
+        const actions =
+          typeof payload === "object" &&
+          payload !== null &&
+          "actions" in payload &&
+          Array.isArray(payload.actions)
+            ? (payload.actions as ChatAction[])
+            : []
+        if (!reply.trim()) {
+          const message = "Asisten AI tidak memberikan jawaban. Coba lagi."
+          setSendError(message)
+          setFailedMessage(text)
+          toast.error(message)
+          return
+        }
+        const created = (await addMessage({
+          role: "assistant",
+          text: reply,
+          createdAt: Date.now(),
+        })) as { id?: string } | undefined
+        const messageId = created?.id
+        if (messageId && actions.length > 0) {
+          setProposals((previous) => ({ ...previous, [messageId]: { actions, applying: false } }))
+        }
+      } catch (error) {
+        const message =
+          error instanceof Error && error.message
+            ? error.message
+            : "Tidak dapat terhubung ke layanan AI. Periksa koneksi lalu coba lagi."
+        setSendError(message)
+        setFailedMessage(text)
+        toast.error(message)
+      } finally {
+        setSending(false)
+      }
+    },
+    [addMessage],
+  )
+
+  const handleSend = useCallback(
+    async (rawText?: string) => {
+      const text = (rawText ?? input).trim()
+      if (!text || sending) return
+      if (text.length > MAX_MESSAGE_LENGTH) {
+        toast.error("Pesan terlalu panjang. Maksimal 4.000 karakter.")
+        return
+      }
+      setInput("")
+      setSendError(null)
+      setSending(true)
+      try {
+        await addMessage({ role: "user", text, createdAt: Date.now() })
+      } catch (error) {
+        setSending(false)
+        setInput(text)
+        const message = error instanceof Error ? error.message : "Pesan gagal dikirim. Silakan coba lagi."
+        toast.error(message)
+        setSendError(message)
+        return
+      }
+      await requestAssistant(text)
+    },
+    [addMessage, input, requestAssistant, sending],
+  )
+
+  const handleApply = useCallback(async (messageId: string, actions: ChatAction[]) => {
+    const proposal = proposals[messageId]
+    if (!proposal || proposal.applying) return
+    setProposals((previous) => ({
+      ...previous,
+      [messageId]: { ...previous[messageId], applying: true },
+    }))
+    try {
+      const response = await fetch("/api/chat/actions", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ actions }),
+      })
+      let payload: unknown = null
+      try {
+        payload = await response.json()
+      } catch {
+        payload = null
+      }
+      if (!response.ok) {
+        const errorMessage =
+          typeof payload === "object" &&
+          payload !== null &&
+          "error" in payload &&
+          typeof payload.error === "string"
+            ? payload.error
+            : "Perubahan gagal diterapkan. Silakan coba lagi."
+        throw new Error(errorMessage)
+      }
+      const serverMessage =
+        typeof payload === "object" &&
+        payload !== null &&
+        "message" in payload &&
+        typeof payload.message === "string"
+          ? payload.message
+          : `${actions.length} perubahan berhasil diterapkan.`
+      setProposals((previous) => {
+        const next = { ...previous }
+        delete next[messageId]
+        return next
+      })
+      toast.success(serverMessage)
+      const summaryText = `Selesai — ${serverMessage}`
+      try {
+        await addMessage({ role: "assistant", text: summaryText, createdAt: Date.now() })
+      } catch {
+        const localEntry: UiMessage = {
+          id: `local-${Date.now()}`,
+          role: "assistant",
+          text: summaryText,
+          createdAt: Date.now(),
+          local: true,
+        }
+        setLocalMessages((previous) => [...previous, localEntry])
+        toast.error("Perubahan sudah diterapkan, tetapi ringkasan gagal disimpan ke riwayat.")
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "Perubahan gagal diterapkan. Silakan coba lagi."
+      toast.error(message)
+      setProposals((previous) => ({
+        ...previous,
+        [messageId]: { ...previous[messageId], applying: false },
+      }))
+    }
+  }, [addMessage, proposals])
+
+  function handleCancel(messageId: string) {
+    setProposals((previous) => {
+      const next = { ...previous }
+      delete next[messageId]
+      return next
+    })
+    toast("Usulan dibatalkan. Belum ada data yang diubah.")
+  }
+
+  const showWelcome = !historyLoading && !historyError && messages.length === 0 && !sending
+
+  return (
+    <div className="mx-auto flex w-full max-w-3xl flex-col">
+      <div className="flex-1 space-y-4 pb-5">
+        {historyError ? <ErrorState message={historyError} onRetry={refreshHistory} className="mb-4" /> : null}
+
+        {historyLoading ? (
+          <div className="space-y-4">
+            <ListSkeleton rows={3} />
+          </div>
+        ) : showWelcome ? (
+          <div className="animate-fade-in flex flex-col items-center px-2 py-6 text-center sm:py-10">
+            <div className="flex size-16 items-center justify-center rounded-2xl bg-primary/12 text-primary">
+              <Bot className="size-8" />
+            </div>
+            <h2 className="mt-4 text-xl font-bold text-foreground">Halo! Ada yang bisa dibantu?</h2>
+            <p className="mt-1.5 max-w-md text-sm leading-relaxed text-muted-foreground">
+              Aku bisa membantu mengelola tugas, project, acara, dan catatanmu. Setiap perubahan akan kupresentasikan
+              dulu sebagai usulan untuk kamu konfirmasi.
+            </p>
+            <div className="mt-5 grid w-full gap-2 sm:grid-cols-2">
+              {suggestionChips.map((chip) => (
+                <button
+                  key={chip}
+                  type="button"
+                  disabled={sending}
+                  onClick={() => void handleSend(chip)}
+                  className="flex min-h-12 items-center gap-2 rounded-2xl border border-border bg-card px-3.5 py-2.5 text-left text-sm font-medium text-foreground shadow-card transition-colors hover:border-primary/35 hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60"
+                >
+                  <Sparkles className="size-4 shrink-0 text-primary" />
+                  <span>{chip}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+        ) : (
+          <div className="space-y-4">
+            {messages.map((message) => {
+              const proposal = proposals[message.id]
+              if (message.role === "user") {
+                return (
+                  <div key={message.id} className="animate-fade-in flex justify-end">
+                    <div className="max-w-[85%] sm:max-w-[78%]">
+                      <div className="whitespace-pre-wrap break-words rounded-2xl rounded-br-md bg-primary px-3.5 py-2.5 text-sm leading-relaxed text-primary-foreground shadow-sm">
+                        {message.text}
+                      </div>
+                      <p className="mt-1 pr-1 text-right text-2xs text-muted-foreground">
+                        {formatClock(message.createdAt)}
+                      </p>
+                    </div>
+                  </div>
+                )
+              }
+
+              const items = proposal ? proposal.actions.map((action) => ({ action, view: describeAction(action) })) : []
+
+              return (
+                <div key={message.id} className="animate-fade-in flex items-start gap-2">
+                  <span className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-full bg-primary/12 text-primary">
+                    <Bot className="size-4" />
+                  </span>
+                  <div className="min-w-0 flex-1 space-y-2">
+                    <div className="inline-block max-w-full">
+                      <div className="whitespace-pre-wrap break-words rounded-2xl rounded-tl-md border border-border bg-card px-3.5 py-2.5 text-sm leading-relaxed text-card-foreground shadow-card">
+                        {message.text}
+                      </div>
+                      <p className="mt-1 pl-1 text-2xs text-muted-foreground">{formatClock(message.createdAt)}</p>
+                    </div>
+
+                    {proposal && items.length > 0 ? (
+                      <div className="animate-pop rounded-2xl border border-primary/30 bg-primary/5 p-3 shadow-card sm:max-w-lg">
+                        <div className="flex items-start gap-2">
+                          <span className="flex size-8 shrink-0 items-center justify-center rounded-xl bg-primary/12 text-primary">
+                            <Sparkles className="size-4" />
+                          </span>
+                          <div className="min-w-0">
+                            <p className="text-sm font-semibold text-foreground">Usulan perubahan</p>
+                            <p className="text-xs text-muted-foreground">
+                              Belum ada data yang diubah. Tinjau ringkasan ini lalu pilih Terapkan atau Batal.
+                            </p>
+                          </div>
+                        </div>
+
+                        <ul className="mt-3 space-y-2">
+                          {items.map((item, index) => (
+                            <li
+                              key={`${message.id}-${index}`}
+                              className="flex items-start gap-2.5 rounded-xl border border-border bg-card p-2.5"
+                            >
+                              <span
+                                className={cn(
+                                  "mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-lg",
+                                  item.view.kind === "delete"
+                                    ? "bg-destructive/12 text-destructive"
+                                    : item.view.kind === "update"
+                                      ? "bg-info/12 text-info"
+                                      : "bg-primary/12 text-primary",
+                                )}
+                              >
+                                <ActionIcon kind={item.view.kind} />
+                              </span>
+                              <div className="min-w-0 flex-1">
+                                <p className="text-xs font-bold uppercase tracking-wide text-muted-foreground">
+                                  {item.view.title}
+                                </p>
+                                <p className="mt-0.5 break-words text-sm text-foreground">{item.view.detail}</p>
+                              </div>
+                            </li>
+                          ))}
+                        </ul>
+
+                        <div className="mt-3 flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            className="rounded-xl"
+                            disabled={proposal.applying}
+                            onClick={() => handleCancel(message.id)}
+                          >
+                            <X className="size-4" />
+                            Batal
+                          </Button>
+                          <Button
+                            type="button"
+                            size="sm"
+                            className="rounded-xl"
+                            disabled={proposal.applying}
+                            onClick={() => void handleApply(message.id, proposal.actions)}
+                          >
+                            {proposal.applying ? (
+                              <Loader2 className="size-4 animate-spin" />
+                            ) : (
+                              <Check className="size-4" />
+                            )}
+                            {proposal.applying ? "Menerapkan..." : `Terapkan (${items.length})`}
+                          </Button>
+                        </div>
+                      </div>
+                    ) : null}
+                  </div>
+                </div>
+              )
+            })}
+          </div>
+        )}
+
+        {sending ? (
+          <div className="animate-fade-in flex items-start gap-2" role="status" aria-label="Asisten AI sedang mengetik">
+            <span className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-full bg-primary/12 text-primary">
+              <Bot className="size-4" />
+            </span>
+            <div className="flex items-center gap-1.5 rounded-2xl rounded-tl-md border border-border bg-card px-4 py-3.5 shadow-card">
+              <span className="typing-dot size-2 rounded-full bg-muted-foreground" />
+              <span className="typing-dot size-2 rounded-full bg-muted-foreground" />
+              <span className="typing-dot size-2 rounded-full bg-muted-foreground" />
+              <span className="ml-1 text-xs text-muted-foreground">Asisten AI sedang mengetik...</span>
+            </div>
+          </div>
+        ) : null}
+
+        {sendError ? (
+          <div className="animate-fade-in flex items-start gap-2" role="alert">
+            <span className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-full bg-destructive/12 text-destructive">
+              <AlertCircle className="size-4" />
+            </span>
+            <div className="min-w-0 flex-1 rounded-2xl rounded-tl-md border border-destructive/30 bg-destructive/5 p-3">
+              <p className="text-sm font-medium text-destructive">{sendError}</p>
+              {failedMessage ? (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="mt-2 rounded-xl"
+                  disabled={sending}
+                  onClick={() => void requestAssistant(failedMessage)}
+                >
+                  <RefreshCw className="size-4" />
+                  Coba lagi
+                </Button>
+              ) : null}
+            </div>
+          </div>
+        ) : null}
+
+        <div ref={bottomRef} aria-hidden="true" className="h-px w-full" />
+      </div>
+
+      <div className="bottom-mobile-nav sticky z-20 -mx-4 border-t border-border/70 bg-background/95 px-4 pb-3 pt-3 backdrop-blur supports-[backdrop-filter]:bg-background/85 sm:-mx-6 sm:px-6 lg:static lg:mx-0 lg:rounded-2xl lg:border lg:px-3">
+        <form
+          onSubmit={(event) => {
+            event.preventDefault()
+            void handleSend()
+          }}
+          className="flex items-end gap-2"
+        >
+          <label htmlFor="chat-input" className="sr-only">
+            Pesan untuk Asisten AI
+          </label>
+          <Textarea
+            id="chat-input"
+            ref={textareaRef}
+            value={input}
+            onChange={(event) => setInput(event.target.value.slice(0, MAX_MESSAGE_LENGTH))}
+            onKeyDown={(event) => {
+              if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+                event.preventDefault()
+                void handleSend()
+              }
+            }}
+            placeholder="Tulis pesan untuk Asisten AI..."
+            rows={1}
+            maxLength={MAX_MESSAGE_LENGTH}
+            className="max-h-32 min-h-11 flex-1 resize-none rounded-2xl py-2.5"
+            disabled={historyLoading}
+          />
+          <Button
+            type="submit"
+            size="icon"
+            aria-label="Kirim pesan"
+            disabled={!input.trim() || sending || historyLoading}
+            className="shrink-0 rounded-full"
+          >
+            {sending ? <Loader2 className="size-5 animate-spin" /> : <Send className="size-5" />}
+          </Button>
+        </form>
+        <p className="mt-1.5 px-1 text-2xs leading-relaxed text-muted-foreground">
+          Asisten AI bisa keliru. Periksa usulan sebelum menerapkan, dan jangan pernah mengirim credential atau API
+          key.
+        </p>
+      </div>
+    </div>
+  )
+}

@@ -1,19 +1,17 @@
-import { Sidebar } from "@/components/dashboard/sidebar"
-import { Header } from "@/components/dashboard/header"
+import type { Metadata } from "next"
+import { Suspense } from "react"
+import { AppShell } from "@/components/app-shell"
 import { CalendarContent } from "@/components/calendar/calendar-content"
+import { PageSkeleton } from "@/components/shared/states"
+
+export const metadata: Metadata = { title: "Kalender" }
 
 export default function CalendarPage() {
   return (
-    <div className="flex min-h-screen bg-background">
-      <Sidebar />
-
-      <main className="flex-1 p-4 lg:p-6 lg:ml-64">
-        <Header title="Calendar" description="Atur jadwal dan acara akunmu." />
-
-        <div className="mt-6">
-          <CalendarContent />
-        </div>
-      </main>
-    </div>
+    <AppShell>
+      <Suspense fallback={<PageSkeleton />}>
+        <CalendarContent />
+      </Suspense>
+    </AppShell>
   )
 }

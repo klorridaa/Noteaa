@@ -1,19 +1,13 @@
-import { Sidebar } from "@/components/dashboard/sidebar"
-import { Header } from "@/components/dashboard/header"
+import type { Metadata } from "next"
+import { AppShell } from "@/components/app-shell"
 import { HelpContent } from "@/components/help/help-content"
+
+export const metadata: Metadata = { title: "Bantuan" }
 
 export default function HelpPage() {
   return (
-    <div className="flex min-h-screen bg-background">
-      <Sidebar />
-
-      <main className="flex-1 p-4 lg:p-6 lg:ml-64">
-        <Header title="Help & Support" description="Get help with using Noteaa and find answers to common questions." />
-
-        <div className="mt-6">
-          <HelpContent />
-        </div>
-      </main>
-    </div>
+    <AppShell>
+      <HelpContent />
+    </AppShell>
   )
 }
