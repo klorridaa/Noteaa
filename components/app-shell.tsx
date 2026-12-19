@@ -346,9 +346,10 @@ export function AppShell({ children }: { children: ReactNode }) {
 
   const moreActive =
     moreOpen || ["/project", "/analytics", "/settings", "/help", "/logout"].some((href) => isActivePath(pathname, href))
+  const isChat = pathname === "/chatbot"
 
   return (
-    <div className="min-h-dvh bg-background">
+    <div className={cn("bg-background", isChat ? "h-dvh overflow-hidden" : "min-h-dvh")}>
       <a
         href="#konten"
         className="sr-only z-[60] rounded-xl bg-primary px-4 py-3 text-sm font-semibold text-primary-foreground focus:not-sr-only focus:fixed focus:left-4 focus:top-4"
@@ -360,11 +361,12 @@ export function AppShell({ children }: { children: ReactNode }) {
 
       <div
         className={cn(
-          "flex min-h-dvh flex-col transition-[padding-left] duration-200",
+          "flex flex-col transition-[padding-left] duration-200",
+          isChat ? "h-dvh" : "min-h-dvh",
           sidebarCollapsed ? "lg:pl-[76px]" : "lg:pl-[268px]",
         )}
       >
-        <header className="sticky top-0 z-30 border-b border-border/70 bg-background/85 backdrop-blur-md supports-[backdrop-filter]:bg-background/75">
+        <header className="sticky top-0 z-30 shrink-0 border-b border-border/70 bg-background/85 backdrop-blur-md supports-[backdrop-filter]:bg-background/75">
           <div className="mx-auto flex w-full max-w-6xl items-center gap-2 px-4 py-2.5 sm:gap-3 sm:px-6 lg:px-8">
             <div className="min-w-0 flex-1">
               <h1 className="truncate text-lg font-bold leading-tight text-foreground sm:text-xl">
@@ -426,7 +428,12 @@ export function AppShell({ children }: { children: ReactNode }) {
 
         <main
           id="konten"
-          className="mx-auto w-full max-w-6xl flex-1 px-4 pb-28 pt-4 sm:px-6 sm:pt-6 lg:px-8 lg:pb-12"
+          className={cn(
+            "mx-auto w-full max-w-6xl flex-1",
+            isChat
+              ? "flex min-h-0 flex-col px-0 pb-[calc(4rem+env(safe-area-inset-bottom))] pt-0 lg:px-8 lg:pb-4 lg:pt-4"
+              : "px-4 pb-28 pt-4 sm:px-6 sm:pt-6 lg:px-8 lg:pb-12",
+          )}
         >
           {children}
         </main>

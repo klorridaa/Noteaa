@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import {
   AlertCircle,
+  ArrowDown,
   Bot,
   Check,
   Loader2,
@@ -181,7 +182,10 @@ export function ChatContent() {
   const [sendError, setSendError] = useState<string | null>(null)
   const [failedMessage, setFailedMessage] = useState<string | null>(null)
   const [localMessages, setLocalMessages] = useState<UiMessage[]>([])
-  const bottomRef = useRef<HTMLDivElement | null>(null)
+  const [showJumpButton, setShowJumpButton] = useState(false)
+  const scrollRef = useRef<HTMLDivElement | null>(null)
+  const shouldStickToBottomRef = useRef(true)
+  const hasCompletedInitialScrollRef = useRef(false)
   const textareaRef = useRef<HTMLTextAreaElement | null>(null)
 
   const messages: UiMessage[] = useMemo(() => {
@@ -199,24 +203,49 @@ export function ChatContent() {
     return [...persisted, ...localMessages].sort((a, b) => a.createdAt - b.createdAt)
   }, [localMessages, storedMessages])
 
-  const scrollToBottom = useCallback((instant = false) => {
+  const scrollToBottom = useCallback((behavior: ScrollBehavior = "smooth") => {
+    const element = scrollRef.current
+    if (!element) return
     const prefersReduced =
       typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches
-    bottomRef.current?.scrollIntoView({
-      behavior: instant || prefersReduced ? "auto" : "smooth",
-      block: "end",
-    })
+    if (behavior === "smooth" && !prefersReduced) {
+      element.scrollTo({ top: element.scrollHeight, behavior: "smooth" })
+    } else {
+      element.scrollTop = element.scrollHeight
+    }
   }, [])
 
-  useEffect(() => {
-    scrollToBottom(true)
-    // Only run once when history finishes loading for the first time.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [historyLoading])
+  const handleScroll = useCallback(() => {
+    const element = scrollRef.current
+    if (!element) return
+    const distanceFromBottom = element.scrollHeight - element.scrollTop - element.clientHeight
+    const nearBottom = distanceFromBottom <= 96
+    shouldStickToBottomRef.current = nearBottom
+    setShowJumpButton((previous) => (previous === !nearBottom ? previous : !nearBottom))
+  }, [])
 
+  // Jump straight to the latest messages once the history has loaded.
   useEffect(() => {
-    scrollToBottom()
-  }, [messages.length, proposals, sending, sendError, scrollToBottom])
+    if (historyLoading) {
+      hasCompletedInitialScrollRef.current = false
+      return
+    }
+    if (hasCompletedInitialScrollRef.current) return
+    hasCompletedInitialScrollRef.current = true
+    shouldStickToBottomRef.current = true
+    setShowJumpButton(false)
+    scrollToBottom("auto")
+    const frame = window.requestAnimationFrame(() => scrollToBottom("auto"))
+    return () => window.cancelAnimationFrame(frame)
+  }, [historyLoading, scrollToBottom])
+
+  // Keep following new content only while the user is already at the bottom.
+  useEffect(() => {
+    if (historyLoading || !hasCompletedInitialScrollRef.current) return
+    if (!shouldStickToBottomRef.current) return
+    const frame = window.requestAnimationFrame(() => scrollToBottom("smooth"))
+    return () => window.cancelAnimationFrame(frame)
+  }, [messages.length, proposals, sending, sendError, historyLoading, scrollToBottom])
 
   const requestAssistant = useCallback(
     async (text: string) => {
@@ -310,6 +339,9 @@ export function ChatContent() {
       setInput("")
       setSendError(null)
       setSending(true)
+      shouldStickToBottomRef.current = true
+      setShowJumpButton(false)
+      scrollToBottom("smooth")
       try {
         await addMessage({ role: "user", text, createdAt: Date.now() })
       } catch (error) {
@@ -322,7 +354,7 @@ export function ChatContent() {
       }
       await requestAssistant(text)
     },
-    [addMessage, input, requestAssistant, sending],
+    [addMessage, input, requestAssistant, scrollToBottom, sending],
   )
 
   const handleApply = useCallback(async (messageId: string, actions: ChatAction[]) => {
@@ -403,8 +435,15 @@ export function ChatContent() {
   const showWelcome = !historyLoading && !historyError && messages.length === 0 && !sending
 
   return (
-    <div className="mx-auto flex w-full max-w-3xl flex-col">
-      <div className="flex-1 space-y-4 pb-5">
+    <div className="mx-auto flex min-h-0 w-full max-w-3xl flex-1 flex-col bg-background lg:overflow-hidden lg:rounded-3xl lg:border lg:border-border lg:bg-card/40 lg:shadow-card">
+      <div className="relative flex min-h-0 flex-1 flex-col">
+        <div
+          ref={scrollRef}
+          onScroll={handleScroll}
+          role="log"
+          aria-label="Riwayat percakapan"
+          className="scrollbar-thin min-h-0 flex-1 space-y-4 overflow-y-auto overscroll-contain px-4 pb-5 pt-4 sm:px-6"
+        >
         {historyError ? <ErrorState message={historyError} onRetry={refreshHistory} className="mb-4" /> : null}
 
         {historyLoading ? (
@@ -586,10 +625,26 @@ export function ChatContent() {
           </div>
         ) : null}
 
-        <div ref={bottomRef} aria-hidden="true" className="h-px w-full" />
+        </div>
+
+        {showJumpButton ? (
+          <button
+            type="button"
+            onClick={() => {
+              shouldStickToBottomRef.current = true
+              setShowJumpButton(false)
+              scrollToBottom("smooth")
+            }}
+            aria-label="Gulir ke pesan terbaru"
+            className="animate-fade-in absolute bottom-3 left-1/2 z-10 flex -translate-x-1/2 items-center gap-1.5 rounded-full border border-border bg-card px-3 py-1.5 text-xs font-semibold text-foreground shadow-pop transition-colors hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            <ArrowDown className="size-3.5" />
+            Pesan terbaru
+          </button>
+        ) : null}
       </div>
 
-      <div className="bottom-mobile-nav sticky z-20 -mx-4 border-t border-border/70 bg-background/95 px-4 pb-3 pt-3 backdrop-blur supports-[backdrop-filter]:bg-background/85 sm:-mx-6 sm:px-6 lg:static lg:mx-0 lg:rounded-2xl lg:border lg:px-3">
+      <div className="shrink-0 border-t border-border/70 bg-background/95 px-4 pb-3 pt-3 backdrop-blur supports-[backdrop-filter]:bg-background/85 sm:px-6 lg:px-4">
         <form
           onSubmit={(event) => {
             event.preventDefault()
