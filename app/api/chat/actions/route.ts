@@ -215,11 +215,60 @@ export async function POST(request: Request) {
     return Response.json({ error: "Tindakan tidak valid." }, { status: 400 })
   }
 
-  const actions = isRecord(body) ? validateActions(body.actions) : null
+  const bodyRecord = isRecord(body) ? body : null
+  const actions = bodyRecord ? validateActions(bodyRecord.actions) : null
   if (!actions) return Response.json({ error: "Tindakan tidak valid." }, { status: 400 })
+  const markMessageSavedId = bodyRecord?.markMessageSavedId
+  if (
+    markMessageSavedId !== undefined &&
+    (typeof markMessageSavedId !== "string" ||
+      !markMessageSavedId.trim() ||
+      markMessageSavedId.length > 1500 ||
+      markMessageSavedId.includes("/") ||
+      actions.length !== 1 ||
+      actions[0].type !== "create_note")
+  ) {
+    return Response.json({ error: "Tindakan tidak valid." }, { status: 400 })
+  }
+  const markMessageActionsAppliedId = bodyRecord?.markMessageActionsAppliedId
+  if (
+    markMessageActionsAppliedId !== undefined &&
+    (typeof markMessageActionsAppliedId !== "string" ||
+      !markMessageActionsAppliedId.trim() ||
+      markMessageActionsAppliedId.length > 1500 ||
+      markMessageActionsAppliedId.includes("/"))
+  ) {
+    return Response.json({ error: "Tindakan tidak valid." }, { status: 400 })
+  }
   const orderedActions = orderActionsForApply(actions)
 
   try {
+    if (typeof markMessageSavedId === "string") {
+      const messageReference = getUserCollection(userId, "chatMessages").doc(markMessageSavedId)
+      const noteAction = orderedActions[0]
+      if (noteAction.type !== "create_note") {
+        return Response.json({ error: "Tindakan tidak valid." }, { status: 400 })
+      }
+      const saveResult = await getAdminFirestore().runTransaction(async (transaction) => {
+        const messageDocument = await transaction.get(messageReference)
+        const messageData = messageDocument.data()
+        if (!messageDocument.exists || messageData?.role !== "assistant") return "missing"
+        if (messageData.noteSaved === true) return "already_saved"
+        const noteReference = getUserCollection(userId, "notes").doc()
+        transaction.create(noteReference, { ...noteAction, updatedAt: Date.now() })
+        transaction.update(messageReference, { noteSaved: true })
+        return "saved"
+      })
+      if (saveResult === "missing") return Response.json({ error: "Pesan asisten tidak ditemukan." }, { status: 404 })
+      if (saveResult === "already_saved") {
+        return Response.json({ error: "Jawaban ini sudah tersimpan di Catatan." }, { status: 409 })
+      }
+      return Response.json(
+        { message: "Jawaban berhasil disimpan ke Catatan." },
+        { headers: { "Cache-Control": "private, no-store" } },
+      )
+    }
+
     const collectionForAction = (action: ChatAction) => {
       switch (action.type) {
         case "update_task":
@@ -248,6 +297,19 @@ export async function POST(request: Request) {
     )
     if (existingDocuments.some((document) => !document.exists)) {
       return Response.json({ error: "Sebagian data sudah tidak ditemukan. Muat ulang chat lalu coba lagi." }, { status: 409 })
+    }
+
+    const messageMarkerUpdates = new Map<string, Record<string, boolean>>()
+    if (typeof markMessageActionsAppliedId === "string") {
+      const messageToMark = getUserCollection(userId, "chatMessages").doc(markMessageActionsAppliedId)
+      const messageDocument = await messageToMark.get()
+      if (!messageDocument.exists || messageDocument.data()?.role !== "assistant") {
+        return Response.json({ error: "Pesan asisten tidak ditemukan." }, { status: 404 })
+      }
+      messageMarkerUpdates.set(markMessageActionsAppliedId, {
+        ...(messageMarkerUpdates.get(markMessageActionsAppliedId) ?? {}),
+        actionsApplied: true,
+      })
     }
 
     const firestore = getAdminFirestore()
@@ -294,6 +356,9 @@ export async function POST(request: Request) {
           batch.delete(getUserCollection(userId, "notes").doc(action.noteId))
           break
       }
+    }
+    for (const [messageId, updates] of messageMarkerUpdates) {
+      batch.update(getUserCollection(userId, "chatMessages").doc(messageId), updates)
     }
     await batch.commit()
 

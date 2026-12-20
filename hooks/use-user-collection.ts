@@ -134,32 +134,42 @@ export function useUserCollection<T extends UserDocument>(collectionName: string
     [ensureSession, reload, userId],
   )
 
-  async function addItem(data: Omit<T, "id">) {
-    return mutate(`/api/user-data/${encodeURIComponent(collectionName)}`, "POST", data)
-  }
+  const addItem = useCallback(
+    (data: Omit<T, "id">) => mutate(`/api/user-data/${encodeURIComponent(collectionName)}`, "POST", data),
+    [collectionName, mutate],
+  )
 
-  async function updateItem(id: string, data: Partial<Omit<T, "id">>) {
-    await mutate(
-      `/api/user-data/${encodeURIComponent(collectionName)}/${encodeURIComponent(id)}`,
-      "PATCH",
-      data,
-    )
-  }
+  const updateItem = useCallback(
+    async (id: string, data: Partial<Omit<T, "id">>) => {
+      await mutate(
+        `/api/user-data/${encodeURIComponent(collectionName)}/${encodeURIComponent(id)}`,
+        "PATCH",
+        data,
+      )
+    },
+    [collectionName, mutate],
+  )
 
-  async function setItem(id: string, data: Omit<T, "id">) {
-    await mutate(
-      `/api/user-data/${encodeURIComponent(collectionName)}/${encodeURIComponent(id)}`,
-      "PUT",
-      data,
-    )
-  }
+  const setItem = useCallback(
+    async (id: string, data: Omit<T, "id">) => {
+      await mutate(
+        `/api/user-data/${encodeURIComponent(collectionName)}/${encodeURIComponent(id)}`,
+        "PUT",
+        data,
+      )
+    },
+    [collectionName, mutate],
+  )
 
-  async function deleteItem(id: string) {
-    await mutate(
-      `/api/user-data/${encodeURIComponent(collectionName)}/${encodeURIComponent(id)}`,
-      "DELETE",
-    )
-  }
+  const deleteItem = useCallback(
+    async (id: string) => {
+      await mutate(
+        `/api/user-data/${encodeURIComponent(collectionName)}/${encodeURIComponent(id)}`,
+        "DELETE",
+      )
+    },
+    [collectionName, mutate],
+  )
 
   const isCurrentUser = state.userId === userId
 

@@ -4,11 +4,13 @@ import {
 } from "@/lib/user-data-api"
 import {
   callGemini,
+  callGeminiText,
   DEFAULT_GEMINI_FALLBACK_MODEL,
   DEFAULT_GEMINI_MODEL,
   resolveGeminiModelName,
   type GeminiContent,
   type GeminiFailure,
+  type GeminiTextFailure,
 } from "@/lib/chat-ai"
 import {
   isScheduleRecapRequest,
@@ -20,8 +22,20 @@ import {
 } from "@/lib/chat-action-parser"
 import { buildScheduleRecap } from "@/lib/chat-recap"
 import {
+  buildOfferNote,
+  DANGEROUS_TOPIC_REPLY,
+  isDangerousRequest,
+  isPersonalDataRequest,
+  isPrivatePersonQuery,
+  normalizeLookupQuery,
+  PRIVATE_PERSON_REPLY,
+  withNoWebSearchMarker,
+} from "@/lib/chat-lookup"
+import {
   buildGeminiContents,
   buildSystemInstruction,
+  NO_SEARCH_ANSWER_INSTRUCTION,
+  SEARCH_ANSWER_INSTRUCTION,
   type EventContext,
   type NoteContext,
   type ProjectContext,
@@ -29,9 +43,10 @@ import {
 } from "@/lib/chat-prompt"
 
 export const runtime = "nodejs"
-// Worst-case Gemini work is ~61s (2 primary attempts + 1 fallback); 90s stays
-// below the 300s Vercel Hobby/Pro function limit while leaving room for Firestore.
-export const maxDuration = 90
+// Keep the two-stage flow within the Vercel function limit. Budgets:
+// Stage 1 <= 21s, Stage 2 <= 25s, knowledge fallback <= 8s (total <= 54s)
+// plus Firestore context loading.
+export const maxDuration = 60
 
 const maxMessageLength = 4_000
 const conversationLimit = 12
@@ -41,13 +56,17 @@ const noteContentLimit = 4_000
 const historyContentLimit = 1_500
 // 20 actions (1 project + up to 12 staged tasks) need more room than 1024 tokens.
 const maxOutputTokens = 2_048
-const correctionBudgetMs = 60_000
-const functionBudgetMs = 85_000
+const searchMaxOutputTokens = 1_024
+const routeBudgetMs = 54_000
+const stage1BudgetMs = 21_000
+const stage2TimeoutMs = 25_000
+const stage2FallbackMaxMs = 8_000
+const correctionBudgetMs = 16_000
 const slowResponseMessage = "Asisten sedang lambat, coba lagi."
 const actionFallbackMessage =
   "Saya belum berhasil menyiapkan perubahannya, coba ulangi atau perjelas permintaannya"
 const correctionInstruction =
-  'Jawaban sebelumnya menjanjikan perubahan tetapi tidak menyertakan aksi yang valid. Ulangi sekarang. Balas HANYA JSON valid dengan "reply" singkat dan "actions" yang benar-benar diminta. Jika ini permintaan jadwal project, sertakan 1 create_project dan 6-12 create_task bertahap dengan nama project PERSIS sama. Jangan mengajak konfirmasi jika actions kosong.'
+  'Jawaban sebelumnya menjanjikan perubahan tetapi tidak menyertakan aksi yang valid. Ulangi sekarang. Balas HANYA JSON valid dengan "reply" singkat, "lookup": null, dan "actions" yang benar-benar diminta. Jika ini permintaan jadwal project, sertakan 1 create_project dan 6-12 create_task bertahap dengan nama project PERSIS sama. Jangan mengajak konfirmasi jika actions kosong.'
 
 const sensitiveMessagePatterns = [
   /\b(?:CLERK_SECRET_KEY|GEMINI_API_KEY|GOOGLE_API_KEY|GOOGLE_GENERATIVE_AI_API_KEY|FIREBASE_ADMIN_PRIVATE_KEY|NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY)\s*=/i,
@@ -74,7 +93,7 @@ function logParsedActions(
 ) {
   const diagnostics: ActionParseDiagnostics = parsed.diagnostics
   console.info(
-    `[chat] parse ${label} model=${model} finishReason=${finishReason ?? "-"} jsonValid=${parsed.jsonValid} jsonTruncated=${parsed.jsonTruncated} hadActionsField=${parsed.hadActionsField} rawActions=${diagnostics.returned} validActions=${diagnostics.valid} rejectedActions=${diagnostics.rejected} reasons=${formatCounts(diagnostics.reasons)} warnings=${formatCounts(diagnostics.warnings)} replyChars=${parsed.reply.length}`,
+    `[chat] parse ${label} model=${model} finishReason=${finishReason ?? "-"} jsonValid=${parsed.jsonValid} jsonTruncated=${parsed.jsonTruncated} hadActionsField=${parsed.hadActionsField} lookup=${parsed.lookup ? "yes" : "no"} rawActions=${diagnostics.returned} validActions=${diagnostics.valid} rejectedActions=${diagnostics.rejected} reasons=${formatCounts(diagnostics.reasons)} warnings=${formatCounts(diagnostics.warnings)} replyChars=${parsed.reply.length}`,
   )
 }
 
@@ -126,6 +145,20 @@ function geminiFailureResponse(failure: GeminiFailure) {
                 : failure.kind !== "http"
                   ? "Layanan AI sedang bermasalah. Coba lagi nanti."
                   : "Permintaan AI ditolak. Periksa konfigurasi model lalu coba lagi."
+  return Response.json({ error }, { status: upstreamStatus === 429 ? 429 : 502, headers: noStore })
+}
+
+function geminiTextFailureResponse(failure: GeminiTextFailure) {
+  const noStore = { "Cache-Control": "private, no-store" }
+  if (failure.kind === "timeout") {
+    console.warn(`[chat] returning 504 timeout response after ${failure.durationMs}ms (model=${failure.model})`)
+    return Response.json({ error: slowResponseMessage }, { status: 504, headers: noStore })
+  }
+  const upstreamStatus = failure.kind === "http" ? failure.httpStatus : undefined
+  const error =
+    upstreamStatus === 429
+      ? "Batas penggunaan AI tercapai. Tunggu sebentar lalu coba lagi."
+      : "Asisten AI sedang bermasalah. Coba lagi nanti."
   return Response.json({ error }, { status: upstreamStatus === 429 ? 429 : 502, headers: noStore })
 }
 
@@ -267,14 +300,54 @@ export async function POST(request: Request) {
     // Building it deterministically avoids the model only listing today's agenda.
     if (isScheduleRecapRequest(trimmedMessage)) {
       const recap = buildScheduleRecap(tasks, projects, events)
-      console.info(`[chat] deterministic schedule recap chars=${recap.length}`)
-      return Response.json({ reply: recap, actions: [] }, { headers: noStore })
+      console.info(
+        `[chat] deterministic schedule recap chars=${recap.length} lookup used=false totalMs=${Date.now() - requestStartedAt} sources=0`,
+      )
+      return Response.json(
+        { reply: recap, actions: [], sources: [], offerNote: null, searchEntryPoint: null },
+        { headers: noStore },
+      )
+    }
+
+    // Deterministic guards run before any Gemini call so dangerous topics and
+    // questions about non-public individuals never trigger a web search.
+    if (isDangerousRequest(trimmedMessage)) {
+      console.info(
+        `[chat] lookup used=false mode=dangerous stage1Ms=0 totalMs=${Date.now() - requestStartedAt} sources=0`,
+      )
+      return Response.json(
+        {
+          reply: DANGEROUS_TOPIC_REPLY,
+          actions: [],
+          sources: [],
+          offerNote: null,
+          searchEntryPoint: null,
+        },
+        { headers: noStore },
+      )
+    }
+
+    if (isPrivatePersonQuery(trimmedMessage)) {
+      console.info(
+        `[chat] lookup used=false mode=privacy stage1Ms=0 totalMs=${Date.now() - requestStartedAt} sources=0`,
+      )
+      return Response.json(
+        {
+          reply: PRIVATE_PERSON_REPLY,
+          actions: [],
+          sources: [],
+          offerNote: null,
+          searchEntryPoint: null,
+        },
+        { headers: noStore },
+      )
     }
 
     const isFirstMessage = compactHistory.length === 0
     const systemInstruction = buildSystemInstruction(tasks, projects, events, notes, isFirstMessage)
     const baseContents = buildGeminiContents(compactHistory, trimmedMessage)
 
+    const stage1StartedAt = Date.now()
     const geminiResult = await callGemini({
       apiKey,
       primaryModel,
@@ -282,16 +355,25 @@ export async function POST(request: Request) {
       systemInstruction,
       contents: baseContents,
       maxOutputTokens,
+      maxTotalMs: stage1BudgetMs,
     })
     if (!geminiResult.ok) {
+      const stage1Ms = Date.now() - stage1StartedAt
+      console.warn(
+        `[chat] lookup used=false stage1Ms=${stage1Ms} totalMs=${Date.now() - requestStartedAt} sources=0 status=stage1_failed kind=${geminiResult.kind}${geminiResult.httpStatus ? ` httpStatus=${geminiResult.httpStatus}` : ""}`,
+      )
       return geminiFailureResponse(geminiResult)
     }
 
     const { content, finishReason, promptBlockReason } = geminiResult
 
     if (promptBlockReason || (finishReason && BLOCKED_FINISH_REASONS.has(finishReason))) {
+      const stage1Ms = Date.now() - stage1StartedAt
       console.error(
         `Gemini response was blocked (model=${geminiResult.model}, finishReason=${finishReason ?? "none"}, blockReason=${promptBlockReason ?? "none"}).`,
+      )
+      console.warn(
+        `[chat] lookup used=false stage1Ms=${stage1Ms} totalMs=${Date.now() - requestStartedAt} sources=0 status=stage1_blocked`,
       )
       return Response.json(
         { error: "Permintaan diblokir oleh filter keamanan AI. Coba ubah kalimatmu lalu kirim lagi." },
@@ -300,8 +382,12 @@ export async function POST(request: Request) {
     }
 
     if (!content) {
+      const stage1Ms = Date.now() - stage1StartedAt
       console.error(
         `Gemini returned an empty response (model=${geminiResult.model}, finishReason=${finishReason ?? "unknown"}, promptTokens=${geminiResult.usage.promptTokens}, outputTokens=${geminiResult.usage.outputTokens}, thoughtTokens=${geminiResult.usage.thoughtTokens}).`,
+      )
+      console.warn(
+        `[chat] lookup used=false stage1Ms=${stage1Ms} totalMs=${Date.now() - requestStartedAt} sources=0 status=stage1_empty`,
       )
       return Response.json(
         {
@@ -319,11 +405,12 @@ export async function POST(request: Request) {
 
     let correctionUsed = false
     const shouldCorrect =
+      !parsed.lookup &&
       parsed.actions.length === 0 &&
       (looksLikeActionPromise(parsed.reply) || parsed.jsonTruncated)
     if (shouldCorrect) {
-      const remainingBudget = functionBudgetMs - (Date.now() - requestStartedAt)
-      if (remainingBudget > 12_000) {
+      const remainingBudget = routeBudgetMs - (Date.now() - requestStartedAt)
+      if (remainingBudget > 8_000) {
         correctionUsed = true
         console.warn(
           `[chat] no valid actions but reply promised a change (jsonTruncated=${parsed.jsonTruncated}); requesting one correction (remainingBudgetMs=${remainingBudget})`,
@@ -355,7 +442,136 @@ export async function POST(request: Request) {
       }
     }
 
-    let reply = parsed.reply.trim()
+    const stage1Ms = Date.now() - stage1StartedAt
+    const baseReply = parsed.reply.trim()
+    const hasActionIntent = parsed.actions.length > 0 || looksLikeActionPromise(baseReply)
+
+    let lookupQuery = normalizeLookupQuery(parsed.lookup)
+    if (lookupQuery && (hasActionIntent || isPersonalDataRequest(trimmedMessage))) {
+      lookupQuery = null
+    }
+
+    if (lookupQuery) {
+      const stage2StartedAt = Date.now()
+      const stage2Timeout = Math.max(
+        2_000,
+        Math.min(stage2TimeoutMs, routeBudgetMs - (Date.now() - requestStartedAt)),
+      )
+      const stage2 = await callGeminiText({
+        apiKey,
+        model: primaryModel,
+        systemInstruction: SEARCH_ANSWER_INSTRUCTION,
+        contents: [{ role: "user", parts: [{ text: lookupQuery }] }],
+        maxOutputTokens: searchMaxOutputTokens,
+        timeoutMs: stage2Timeout,
+        useGoogleSearch: true,
+      })
+      const stage2Ms = Date.now() - stage2StartedAt
+      const stage2Blocked =
+        stage2.ok &&
+        Boolean(
+          stage2.promptBlockReason ||
+            (stage2.finishReason && BLOCKED_FINISH_REASONS.has(stage2.finishReason)),
+        )
+
+      if (stage2.ok && !stage2Blocked && stage2.content.trim()) {
+        const groundedReply = stage2.content.trim()
+        const sources = stage2.grounding.sources
+        const offerNote = buildOfferNote({
+          reply: groundedReply,
+          sources,
+          topic: lookupQuery,
+          fallbackQuestion: trimmedMessage,
+        })
+        console.info(
+          `[chat] lookup used=true stage1Ms=${stage1Ms} stage2Ms=${stage2Ms} totalMs=${Date.now() - requestStartedAt} sources=${sources.length} stage2Status=ok fallback=false offerNote=yes`,
+        )
+        return Response.json(
+          {
+            reply: groundedReply,
+            actions: [],
+            sources,
+            offerNote,
+            searchEntryPoint: stage2.grounding.searchEntryPoint,
+          },
+          { headers: noStore },
+        )
+      }
+
+      const stage2ErrorStatus = !stage2.ok
+        ? stage2.kind === "http"
+          ? `http_${stage2.httpStatus ?? "error"}`
+          : stage2.kind
+        : stage2Blocked
+          ? "blocked"
+          : "empty"
+      console.warn(
+        `[chat] lookup stage2 failed status=${stage2ErrorStatus} stage2Ms=${stage2Ms} model=${stage2.model}`,
+      )
+
+      const knowledgeModel = fallbackModel && fallbackModel !== primaryModel ? fallbackModel : primaryModel
+      const remainingBudget = routeBudgetMs - (Date.now() - requestStartedAt)
+      const fallbackTimeoutMs = Math.max(2_000, Math.min(stage2FallbackMaxMs, remainingBudget))
+      const fallbackStartedAt = Date.now()
+      const knowledge = await callGeminiText({
+        apiKey,
+        model: knowledgeModel,
+        systemInstruction: NO_SEARCH_ANSWER_INSTRUCTION,
+        contents: [{ role: "user", parts: [{ text: lookupQuery }] }],
+        maxOutputTokens: searchMaxOutputTokens,
+        timeoutMs: fallbackTimeoutMs,
+        useGoogleSearch: false,
+      })
+      const fallbackMs = Date.now() - fallbackStartedAt
+      const knowledgeBlocked =
+        knowledge.ok &&
+        Boolean(
+          knowledge.promptBlockReason ||
+            (knowledge.finishReason && BLOCKED_FINISH_REASONS.has(knowledge.finishReason)),
+        )
+
+      if (!knowledge.ok || knowledgeBlocked || !knowledge.content.trim()) {
+        const fallbackStatus = !knowledge.ok
+          ? knowledge.kind === "http"
+            ? `http_${knowledge.httpStatus ?? "error"}`
+            : knowledge.kind
+          : knowledgeBlocked
+            ? "blocked"
+            : "empty"
+        console.error(
+          `[chat] lookup used=true stage1Ms=${stage1Ms} stage2Ms=${stage2Ms} fallbackMs=${fallbackMs} totalMs=${Date.now() - requestStartedAt} sources=0 stage2Status=${stage2ErrorStatus} fallbackStatus=${fallbackStatus} fallback=true`,
+        )
+        return knowledge.ok
+          ? Response.json(
+              { error: "Asisten AI sedang bermasalah. Coba lagi nanti." },
+              { status: 502, headers: noStore },
+            )
+          : geminiTextFailureResponse(knowledge)
+      }
+
+      const fallbackReply = withNoWebSearchMarker(knowledge.content)
+      const offerNote = buildOfferNote({
+        reply: fallbackReply,
+        sources: [],
+        topic: lookupQuery,
+        fallbackQuestion: trimmedMessage,
+      })
+      console.info(
+        `[chat] lookup used=true stage1Ms=${stage1Ms} stage2Ms=${stage2Ms} fallbackMs=${fallbackMs} totalMs=${Date.now() - requestStartedAt} sources=0 stage2Status=${stage2ErrorStatus} fallbackStatus=ok fallback=true offerNote=yes`,
+      )
+      return Response.json(
+        {
+          reply: fallbackReply,
+          actions: [],
+          sources: [],
+          offerNote,
+          searchEntryPoint: null,
+        },
+        { headers: noStore },
+      )
+    }
+
+    let reply = baseReply
     if (parsed.actions.length === 0 && looksLikeActionPromise(reply)) {
       reply = actionFallbackMessage
     }
@@ -369,8 +585,14 @@ export async function POST(request: Request) {
     console.info(
       `[chat] actions final raw=${parsed.diagnostics.returned} valid=${parsed.diagnostics.valid} rejected=${parsed.diagnostics.rejected} reasons=${formatCounts(parsed.diagnostics.reasons)} warnings=${formatCounts(parsed.diagnostics.warnings)} finishReason=${finishReason ?? "-"} jsonTruncated=${parsed.jsonTruncated} correction=${correctionUsed} totalDurationMs=${Date.now() - requestStartedAt}`,
     )
+    console.info(
+      `[chat] lookup used=false mode=${parsed.actions.length > 0 ? "actions" : "direct"} stage1Ms=${stage1Ms} totalMs=${Date.now() - requestStartedAt} sources=0`,
+    )
 
-    return Response.json({ reply, actions: parsed.actions }, { headers: noStore })
+    return Response.json(
+      { reply, actions: parsed.actions, sources: [], offerNote: null, searchEntryPoint: null },
+      { headers: noStore },
+    )
   } catch (error) {
     if (error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError")) {
       console.error(`Request timed out after ${Date.now() - requestStartedAt}ms.`)

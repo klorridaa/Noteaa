@@ -63,7 +63,11 @@ export async function PUT(request: Request, context: RouteContext) {
       typeof body === "object" && body !== null && !Array.isArray(body)
         ? { ...body, __collection: params.collection }
         : body
-    if (!validateDocumentData(data)) {
+    const completeChatMessage =
+      params.collection !== "chatMessages" ||
+      (typeof data === "object" && data !== null && !Array.isArray(data) &&
+        "role" in data && "text" in data && "createdAt" in data)
+    if (!validateDocumentData(data) || !completeChatMessage) {
       return Response.json({ error: "Data yang dikirim tidak valid." }, { status: 400 })
     }
 

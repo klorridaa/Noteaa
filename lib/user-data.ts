@@ -29,10 +29,18 @@ export type NoteRecord = UserDocument & {
   updatedAt: number
 }
 
+export type ChatFeedback = "up" | "down" | null
+
+export type ChatSourceRecord = { title: string; url: string }
+
 export type ChatRecord = UserDocument & {
   role: "assistant" | "user"
   text: string
   createdAt: number
+  feedback?: ChatFeedback
+  sources?: ChatSourceRecord[]
+  noteSaved?: boolean
+  actionsApplied?: boolean
 }
 
 export type PreferencesRecord = UserDocument & {

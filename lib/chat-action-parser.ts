@@ -1,5 +1,6 @@
 import type { ChatAction } from "./chat-actions"
 import type { EventContext, NoteContext, ProjectContext, TaskContext } from "./chat-prompt"
+import { normalizeLookupQuery } from "./chat-lookup"
 import { addDaysToKey, getPromptDateContext, isValidDateKey } from "./date"
 
 export type ActionContexts = {
@@ -19,6 +20,7 @@ export type ActionParseDiagnostics = {
 
 export type ParsedAssistantContent = {
   reply: string
+  lookup: string | null
   actions: ChatAction[]
   diagnostics: ActionParseDiagnostics
   jsonValid: boolean
@@ -677,6 +679,7 @@ export function parseAssistantContent(
   if (parsed === null) {
     return {
       reply: trimmed,
+      lookup: null,
       actions: [],
       diagnostics: emptyDiagnostics(),
       jsonValid: false,
@@ -692,6 +695,7 @@ export function parseAssistantContent(
         result.actions.length > 0
           ? "Perubahan sudah disiapkan. Tinjau usulannya lalu terapkan."
           : "Maaf, saya belum bisa menyusun jawaban. Coba ulangi pertanyaannya.",
+      lookup: null,
       actions: result.actions,
       diagnostics: result.diagnostics,
       jsonValid: true,
@@ -703,6 +707,7 @@ export function parseAssistantContent(
   if (!isRecord(parsed)) {
     return {
       reply: trimmed,
+      lookup: null,
       actions: [],
       diagnostics: emptyDiagnostics(),
       jsonValid: false,
@@ -713,6 +718,9 @@ export function parseAssistantContent(
 
   const replyRaw = pick(parsed, ["reply", "message", "pesan", "jawaban"])
   let reply = typeof replyRaw === "string" ? replyRaw.trim() : ""
+  const lookup = normalizeLookupQuery(
+    pick(parsed, ["lookup", "webQuery", "web_query", "searchQuery", "search_query"]),
+  )
   const actionsValue = pick(parsed, ["actions", "action", "tindakan", "changes", "perubahan"])
   const hadActionsField = actionsValue !== undefined
   const result = parseActions(actionsValue, contexts)
@@ -721,6 +729,7 @@ export function parseAssistantContent(
   }
   return {
     reply,
+    lookup,
     actions: result.actions,
     diagnostics: result.diagnostics,
     jsonValid: true,

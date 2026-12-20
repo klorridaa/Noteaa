@@ -14,6 +14,14 @@ async function getCollectionName(context: RouteContext) {
   return isAllowedCollection(collection) ? collection : null
 }
 
+function isCompleteChatMessage(collectionName: string, value: unknown) {
+  return (
+    collectionName !== "chatMessages" ||
+    (typeof value === "object" && value !== null && !Array.isArray(value) &&
+      "role" in value && "text" in value && "createdAt" in value)
+  )
+}
+
 function isSameOrigin(request: Request) {
   const origin = request.headers.get("origin")
   return !origin || origin === new URL(request.url).origin
@@ -50,7 +58,7 @@ export async function POST(request: Request, context: RouteContext) {
       typeof body === "object" && body !== null && !Array.isArray(body)
         ? { ...body, __collection: collectionName }
         : body
-    if (!validateDocumentData(data)) {
+    if (!validateDocumentData(data) || !isCompleteChatMessage(collectionName, data)) {
       return Response.json({ error: "Data yang dikirim tidak valid." }, { status: 400 })
     }
 

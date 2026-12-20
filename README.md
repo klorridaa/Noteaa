@@ -12,7 +12,7 @@ Tampilan dibuat mobile-first dengan nuansa aplikasi native: bottom navigation di
 - **Catatan** — kartu catatan dengan cuplikan isi, pencarian, edit, dan konfirmasi hapus.
 - **Project** — CRUD project dengan progres otomatis dari tugas yang memakai nama project terkait.
 - **Analytics** — grafik aktivitas 7 hari, perbandingan selesai vs aktif, tugas per prioritas, dan tugas per project.
-- **Asisten AI (Gemini)** — chat room dengan riwayat, indikator mengetik, saran perintah, dan kartu konfirmasi sebelum perubahan data diterapkan.
+- **Asisten AI (Gemini)** — chat room dengan riwayat, indikator mengetik, saran perintah, dan kartu konfirmasi sebelum perubahan data diterapkan. Pertanyaan umum di luar catatan pengguna dijawab dengan **Grounding with Google Search** Gemini API, lengkap dengan chip sumber, dan jawaban terbaru bisa disimpan ke Catatan.
 - **Pencarian global** — command palette (`Ctrl+K` / `⌘K`) untuk mencari tugas, catatan, project, dan acara.
 - **Pengingat harian** — pengingat pukul 08.00 waktu lokal dengan dukungan notifikasi browser.
 - **Tema otomatis** — mengikuti mode terang/gelap perangkat secara langsung tanpa tombol manual.
@@ -76,8 +76,14 @@ Semua akses Firestore melewati API route server (`/api/user-data/...`), dan `use
 
 1. Buat API key di [Google AI Studio](https://aistudio.google.com/).
 2. Isi `GEMINI_API_KEY` di `.env.local` (opsional atur `GEMINI_MODEL` dan `GEMINI_FALLBACK_MODEL`).
-3. Route `/api/chat` memakai timeout 20 detik per percobaan, maksimal 1 retry untuk 429/500/503/timeout, lalu satu kali fallback ke `GEMINI_FALLBACK_MODEL` bila model utama masih timeout atau 503.
-4. Jika `GEMINI_API_KEY` kosong, fitur lain tetap berjalan dan chatbot menampilkan pesan bahwa layanan AI belum dikonfigurasi.
+3. Route `/api/chat` memakai dua tahap untuk pertanyaan umum:
+   - **Tahap 1** — JSON `generateContent` cepat tanpa pencarian dengan timeout ~20 detik. Model memutuskan apakah perlu `lookup` (kueri topik singkat) atau tidak. Pertanyaan data pribadi (tugas, jadwal, acara, catatan, project, recap) selalu memakai alur lama tanpa pencarian dan tanpa tombol simpan jawaban.
+   - **Tahap 2** — hanya jika `lookup` terisi, Gemini dipanggil dengan tool **Grounding with Google Search** (`google_search`) dalam mode teks biasa (tanpa mode JSON) dengan timeout ~25 detik. Server menyusun daftar `sources` (maksimal 5, tanpa duplikat) dari `groundingChunks` dan `offerNote` (judul maksimal 80 karakter, isi maksimal 9.000 karakter berisi jawaban, bagian "Sumber:" dengan URL, dan baris "Dicari pada <tanggal>").
+4. Fitur ini hanya memakai Gemini Developer API dari Google AI Studio melalui `GEMINI_API_KEY` dengan header `x-goog-api-key`; Vertex AI, ADC, dan service account tidak dipakai untuk Gemini. Pencarian hanya untuk pertanyaan umum/tokoh publik/informasi terkini, bukan data pribadi pengguna. Pertanyaan tentang individu non-tokoh publik dijawab sopan tanpa mencari web, dan topik berbahaya ditolak tanpa pencarian. Kueri pencarian tidak pernah memuat isi catatan, nama pengguna, email, atau data Firestore.
+5. **Kuota Grounding with Google Search** ada di akun Google AI Studio (Gemini API), terpisah dari kuota teks biasa. Menurut halaman harga resmi, Grounding with Google Search untuk model Gemini 3 ke atas tidak tersedia di tier gratis dan memerlukan billing/paid tier; di tier berbayar tersedia 5.000 permintaan pencarian gratis per bulan (dibagi bersama semua model Gemini 3+), lalu $14 per 1.000 permintaan dengan batas 1.500 permintaan/hari. Jika API key/project belum punya kuota atau billing Grounding, Google mengembalikan HTTP 429 `RESOURCE_EXHAUSTED`; pantau pemakaian dan kuota di [Google AI Studio](https://aistudio.google.com/rate-limit). Jika pencarian gagal karena kuota habis/429, 5xx, timeout, atau diblokir, Noteaa otomatis menjawab dari pengetahuan model tanpa pencarian web dalam satu panggilan, memberi tanda "Jawaban ini tanpa pencarian web", tanpa daftar sumber, dan tetap menawarkan simpan ke Catatan.
+6. Tahap 1 memakai timeout 20 detik per percobaan, maksimal 1 retry singkat untuk 429/500/503/timeout, lalu satu kali fallback ke `GEMINI_FALLBACK_MODEL` bila model utama masih timeout atau 503. `maxDuration` route `/api/chat` dibuat 60 detik agar total dua panggilan aman di Vercel, dengan anggaran Tahap 1 ≤ 21 detik, Tahap 2 ≤ 25 detik, dan fallback pengetahuan ≤ 8 detik.
+7. Jawaban bersumber ditampilkan dengan chip tautan kecil (hanya `http`/`https`, tab baru `rel="noopener noreferrer"`) serta Search Suggestions dari `searchEntryPoint` Google di iframe terisolasi. Jawaban dirender aman (Markdown tebal, daftar, tautan) tanpa HTML mentah dari model. Tombol "Simpan ke Catatan" memakai aksi `create_note` lewat `/api/chat/actions` tanpa panggilan AI tambahan, menambahkan akhiran tanggal bila judul sudah ada, dan tidak menimpa catatan lama.
+8. Jika `GEMINI_API_KEY` kosong, fitur lain tetap berjalan dan chatbot menampilkan pesan bahwa layanan AI belum dikonfigurasi.
 
 ## Menjalankan Aplikasi
 
@@ -142,4 +148,6 @@ FIREBASE_SETUP.md        # Panduan konfigurasi Firebase + Gemini
 - Firestore hanya diakses dari server dengan Firebase Admin SDK; `firestore.rules` menolak seluruh akses langsung klien.
 - Setiap operasi data dibatasi ke `userId` dari sesi Clerk yang terverifikasi.
 - Pesan pengguna ke chatbot yang mengandung credential/API key ditolak sebelum dikirim ke Gemini.
+- Kueri Grounding with Google Search hanya berisi topik pertanyaan umum; isi catatan pribadi, nama pengguna, email, dan data Firestore tidak pernah dimasukkan ke kueri pencarian. Pencarian tidak dijalankan untuk pertanyaan data pribadi, individu non-tokoh publik, atau topik berbahaya.
+- Log server untuk fitur pencarian hanya mencatat status lookup, durasi tahap, jumlah sumber, dan status error tanpa isi pesan maupun API key.
 - Perubahan data yang diusulkan AI hanya diterapkan setelah pengguna menekan tombol konfirmasi.

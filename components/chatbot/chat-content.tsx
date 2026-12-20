@@ -1,6 +1,7 @@
 "use client"
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import Link from "next/link"
 import {
   AlertCircle,
   ArrowDown,
@@ -12,16 +13,24 @@ import {
   RefreshCw,
   Send,
   Sparkles,
+  StickyNote,
   Trash2,
   X,
 } from "lucide-react"
 import { toast } from "sonner"
+import { ChatMessageBubble } from "@/components/chatbot/chat-message-bubble"
 import { ErrorState, ListSkeleton } from "@/components/shared/states"
 import { Button } from "@/components/ui/button"
 import { Textarea } from "@/components/ui/textarea"
 import { useUserCollection } from "@/hooks/use-user-collection"
 import type { ChatAction } from "@/lib/chat-actions"
-import { formatDateId, formatTimeId, isValidDateKey } from "@/lib/date"
+import {
+  makeUniqueNoteTitle,
+  normalizeSources,
+  type ChatOfferNote,
+  type ChatSource,
+} from "@/lib/chat-lookup"
+import { formatDateId, formatTimeId, isValidDateKey, todayKey } from "@/lib/date"
 import { priorityLabel } from "@/lib/labels"
 import type { ChatRecord } from "@/lib/user-data"
 import { cn } from "@/lib/utils"
@@ -36,12 +45,54 @@ type UiMessage = {
   role: "user" | "assistant"
   text: string
   createdAt: number
+  feedback?: "up" | "down" | null
+  sources?: ChatSource[]
+  noteSaved?: boolean
+  actionsApplied?: boolean
   local?: boolean
+}
+
+type EditMode = { messageId: string; previousInput: string }
+type MessageFeedback = "up" | "down" | null
+
+type NoteOfferStatus = "idle" | "saving" | "saved" | "dismissed" | "error"
+
+type NoteOffer = {
+  offerNote: ChatOfferNote
+  sources: ChatSource[]
+  searchEntryPoint: string | null
+  status: NoteOfferStatus
+  error?: string
 }
 
 const MAX_MESSAGE_LENGTH = 4_000
 const SLOW_RESPONSE_MESSAGE = "Asisten sedang lambat, coba lagi"
-const ASSISTANT_TIMEOUT_MS = 75_000
+const ASSISTANT_TIMEOUT_MS = 70_000
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+}
+
+function parseOfferNote(value: unknown): ChatOfferNote | null {
+  if (!isRecord(value)) return null
+  if (typeof value.title !== "string" || typeof value.content !== "string") return null
+  const title = value.title.trim()
+  const content = value.content.trim()
+  if (!title || !content || title.length > 200 || content.length > 10_000) return null
+  return { title, content }
+}
+
+async function readApiError(response: Response, fallback: string) {
+  try {
+    const payload: unknown = await response.json()
+    if (isRecord(payload) && typeof payload.error === "string" && payload.error.trim()) {
+      return payload.error
+    }
+  } catch {
+    // Ignore non-JSON error bodies and use the friendly fallback.
+  }
+  return response.status === 401 ? "Sesi login berakhir. Silakan masuk kembali." : fallback
+}
 
 const suggestionChips = [
   "Apa saja tugas saya hari ini?",
@@ -215,15 +266,6 @@ function ActionIcon({ kind }: { kind: "create" | "update" | "delete" }) {
   return <Trash2 className="size-3.5" />
 }
 
-function formatClock(timestamp: number) {
-  if (!Number.isFinite(timestamp)) return ""
-  try {
-    return new Date(timestamp).toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit" })
-  } catch {
-    return ""
-  }
-}
-
 export function ChatContent() {
   const {
     items: storedMessages,
@@ -231,11 +273,18 @@ export function ChatContent() {
     error: historyError,
     refresh: refreshHistory,
     addItem: addMessage,
+    updateItem: updateMessage,
   } = useUserCollection<ChatRecord>("chatMessages")
 
   const [input, setInput] = useState("")
   const [sending, setSending] = useState(false)
   const [proposals, setProposals] = useState<Record<string, Proposal>>({})
+  const [offers, setOffers] = useState<Record<string, NoteOffer>>({})
+  const [editMode, setEditMode] = useState<EditMode | null>(null)
+  const [hiddenMessageIds, setHiddenMessageIds] = useState<Set<string>>(() => new Set())
+  const [appliedMessageIds, setAppliedMessageIds] = useState<Set<string>>(() => new Set())
+  const [feedbackSaving, setFeedbackSaving] = useState<Record<string, boolean>>({})
+  const [speakingMessageId, setSpeakingMessageId] = useState<string | null>(null)
   const [sendError, setSendError] = useState<string | null>(null)
   const [failedMessage, setFailedMessage] = useState<string | null>(null)
   const [localMessages, setLocalMessages] = useState<UiMessage[]>([])
@@ -245,6 +294,8 @@ export function ChatContent() {
   const hasCompletedInitialScrollRef = useRef(false)
   const textareaRef = useRef<HTMLTextAreaElement | null>(null)
   const applyingRef = useRef<Set<string>>(new Set())
+  const noteSavingRef = useRef<Set<string>>(new Set())
+  const feedbackSavingRef = useRef<Set<string>>(new Set())
 
   const messages: UiMessage[] = useMemo(() => {
     const persisted: UiMessage[] = storedMessages
@@ -252,14 +303,28 @@ export function ChatContent() {
         (message): message is ChatRecord & { role: "user" | "assistant"; text: string } =>
           (message.role === "user" || message.role === "assistant") && typeof message.text === "string",
       )
+      .filter((message) => !hiddenMessageIds.has(message.id))
       .map((message) => ({
         id: message.id,
         role: message.role,
         text: message.text,
         createdAt: typeof message.createdAt === "number" ? message.createdAt : 0,
+        feedback: message.feedback === "up" || message.feedback === "down" ? message.feedback : null,
+        sources: normalizeSources(message.sources),
+        noteSaved: message.noteSaved === true,
+        actionsApplied: message.actionsApplied === true,
       }))
-    return [...persisted, ...localMessages].sort((a, b) => a.createdAt - b.createdAt)
-  }, [localMessages, storedMessages])
+    return [...persisted, ...localMessages.filter((message) => !hiddenMessageIds.has(message.id))].sort((a, b) => a.createdAt - b.createdAt)
+  }, [hiddenMessageIds, localMessages, storedMessages])
+
+  useEffect(() => {
+    const appliedIds = storedMessages
+      .filter((message) => message.role === "assistant" && message.actionsApplied === true)
+      .map((message) => message.id)
+    if (appliedIds.length) {
+      setAppliedMessageIds((previous) => new Set([...previous, ...appliedIds]))
+    }
+  }, [storedMessages])
 
   const scrollToBottom = useCallback((behavior: ScrollBehavior = "smooth") => {
     const element = scrollRef.current
@@ -396,6 +461,15 @@ export function ChatContent() {
           Array.isArray(payload.actions)
             ? (payload.actions as ChatAction[])
             : []
+        const sources = normalizeSources(isRecord(payload) ? payload.sources : null)
+        const offerNote = isRecord(payload) ? parseOfferNote(payload.offerNote) : null
+        const searchEntryPoint =
+          isRecord(payload) &&
+          typeof payload.searchEntryPoint === "string" &&
+          payload.searchEntryPoint.trim() &&
+          payload.searchEntryPoint.length <= 60_000
+            ? payload.searchEntryPoint
+            : null
         if (!reply.trim()) {
           setSendError(SLOW_RESPONSE_MESSAGE)
           setFailedMessage(text)
@@ -407,10 +481,17 @@ export function ChatContent() {
           role: "assistant",
           text: reply,
           createdAt: Date.now(),
+          ...(sources.length ? { sources } : {}),
         })) as { id?: string } | undefined
         const messageId = created?.id
         if (messageId && actions.length > 0) {
           setProposals((previous) => ({ ...previous, [messageId]: { actions, applying: false } }))
+        }
+        if (messageId && offerNote) {
+          setOffers((previous) => ({
+            ...previous,
+            [messageId]: { offerNote, sources, searchEntryPoint, status: "idle" },
+          }))
         }
         setInput((current) => (current.trim() === text ? "" : current))
       } catch {
@@ -434,9 +515,47 @@ export function ChatContent() {
         toast.error("Pesan terlalu panjang. Maksimal 4.000 karakter.")
         return
       }
-      setInput("")
-      setSendError(null)
-      setSending(true)
+      const currentEdit = editMode
+      if (currentEdit) {
+        const startIndex = messages.findIndex((message) => message.id === currentEdit.messageId)
+        if (startIndex < 0 || messages[startIndex].role !== "user") {
+          toast.error("Pesan yang diedit tidak ditemukan. Muat ulang chat lalu coba lagi.")
+          setEditMode(null)
+          return
+        }
+        const suffix = messages.slice(startIndex)
+        const persistedIds = suffix.filter((message) => !message.local).map((message) => message.id)
+        if (persistedIds.length > 200) {
+          toast.error("Terlalu banyak pesan setelah pesan ini untuk diedit sekaligus. Coba edit pesan yang lebih baru.")
+          return
+        }
+        setInput("")
+        setSendError(null)
+        setSending(true)
+        try {
+          const response = await fetch("/api/chat/messages/truncate", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ messageIds: persistedIds }),
+          })
+          if (!response.ok) throw new Error(await readApiError(response, "Pesan lama gagal dihapus. Silakan coba lagi."))
+          setHiddenMessageIds((previous) => new Set([...previous, ...suffix.map((message) => message.id)]))
+          setProposals((previous) => Object.fromEntries(Object.entries(previous).filter(([id]) => !suffix.some((message) => message.id === id))))
+          setOffers((previous) => Object.fromEntries(Object.entries(previous).filter(([id]) => !suffix.some((message) => message.id === id))))
+          setEditMode(null)
+        } catch (error) {
+          setSending(false)
+          setInput(text)
+          const message = error instanceof Error ? error.message : "Pesan lama gagal dihapus. Silakan coba lagi."
+          toast.error(message)
+          setSendError(message)
+          return
+        }
+      } else {
+        setInput("")
+        setSendError(null)
+        setSending(true)
+      }
       shouldStickToBottomRef.current = true
       setShowJumpButton(false)
       scrollToBottom("smooth")
@@ -452,7 +571,7 @@ export function ChatContent() {
       }
       await requestAssistant(text)
     },
-    [addMessage, input, requestAssistant, scrollToBottom, sending],
+    [addMessage, editMode, input, messages, requestAssistant, scrollToBottom, sending],
   )
 
   const handleApply = useCallback(async (messageId: string, actions: ChatAction[]) => {
@@ -468,7 +587,7 @@ export function ChatContent() {
       const response = await fetch("/api/chat/actions", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ actions: orderedActions }),
+        body: JSON.stringify({ actions: orderedActions, markMessageActionsAppliedId: messageId }),
       })
       let payload: unknown = null
       try {
@@ -498,6 +617,7 @@ export function ChatContent() {
         delete next[messageId]
         return next
       })
+      setAppliedMessageIds((previous) => new Set(previous).add(messageId))
       toast.success(serverMessage)
       const summaryText = `Selesai — ${serverMessage}`
       try {
@@ -534,6 +654,160 @@ export function ChatContent() {
     })
     toast("Usulan dibatalkan. Belum ada data yang diubah.")
   }
+
+  const handleSaveNote = useCallback(
+    async (messageId: string) => {
+      const offer = offers[messageId]
+      const message = messages.find((item) => item.id === messageId)
+      if ((!offer && !message) || message?.role !== "assistant" || message.noteSaved || noteSavingRef.current.has(messageId)) return
+      if (offer?.status === "saving" || offer?.status === "saved" || offer?.status === "dismissed") return
+      noteSavingRef.current.add(messageId)
+      setOffers((previous) => ({
+        ...previous,
+        [messageId]: {
+          ...(previous[messageId] ?? { offerNote: { title: "Jawaban Asisten AI", content: message.text }, sources: message.sources ?? [], searchEntryPoint: null }),
+          status: "saving",
+          error: undefined,
+        },
+      }))
+      try {
+        const offerResponse = await fetch("/api/chat/note-offer", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ messageId }),
+        })
+        let offerPayload: unknown = null
+        try { offerPayload = await offerResponse.json() } catch { offerPayload = null }
+        if (!offerResponse.ok || !isRecord(offerPayload) || !parseOfferNote(offerPayload.offerNote)) {
+          throw new Error(await readApiError(offerResponse, "Jawaban gagal disiapkan untuk Catatan. Coba lagi."))
+        }
+        const note = parseOfferNote(offerPayload.offerNote)
+        if (!note) throw new Error("Jawaban gagal disiapkan untuk Catatan. Coba lagi.")
+
+        const notesResponse = await fetch("/api/user-data/notes", { cache: "no-store" })
+        let notesPayload: unknown = null
+        try { notesPayload = await notesResponse.json() } catch { notesPayload = null }
+        if (!notesResponse.ok) {
+          const notesError =
+            isRecord(notesPayload) && typeof notesPayload.error === "string" && notesPayload.error.trim()
+              ? notesPayload.error
+              : notesResponse.status === 401
+                ? "Sesi login berakhir. Silakan masuk kembali."
+                : "Daftar catatan belum bisa diperiksa. Coba lagi."
+          throw new Error(notesError)
+        }
+        const existingTitles = (Array.isArray(notesPayload) ? notesPayload : [])
+          .map((item) => (isRecord(item) && typeof item.title === "string" ? item.title : ""))
+          .filter(Boolean)
+        const title = makeUniqueNoteTitle(note.title, existingTitles, todayKey())
+
+        const saveResponse = await fetch("/api/chat/actions", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            actions: [{ type: "create_note", title, content: note.content }],
+            markMessageSavedId: messageId,
+          }),
+        })
+        if (!saveResponse.ok) {
+          throw new Error(await readApiError(saveResponse, "Jawaban gagal disimpan ke Catatan. Coba lagi."))
+        }
+        setOffers((previous) => ({
+          ...previous,
+          [messageId]: { ...(previous[messageId] ?? { offerNote: note, sources: message.sources ?? [], searchEntryPoint: null }), offerNote: note, status: "saved", error: undefined },
+        }))
+        toast.success(<span>Jawaban tersimpan di Catatan. <Link className="underline" href="/notes">Buka catatan</Link></span>)
+      } catch (error) {
+        const messageText = error instanceof Error && error.message
+          ? error.message
+          : "Jawaban gagal disimpan ke Catatan. Coba lagi."
+        setOffers((previous) => ({
+          ...previous,
+          [messageId]: {
+            ...(previous[messageId] ?? { offerNote: { title: "Jawaban Asisten AI", content: message.text }, sources: message.sources ?? [], searchEntryPoint: null }),
+            status: "error",
+            error: messageText,
+          },
+        }))
+        toast.error(messageText)
+      } finally {
+        noteSavingRef.current.delete(messageId)
+      }
+    },
+    [messages, offers],
+  )
+
+  const handleDismissNote = useCallback((messageId: string) => {
+    setOffers((previous) =>
+      previous[messageId]
+        ? { ...previous, [messageId]: { ...previous[messageId], status: "dismissed", error: undefined } }
+        : previous,
+    )
+  }, [])
+
+  const handleFeedback = useCallback(async (messageId: string, feedback: MessageFeedback) => {
+    if (feedbackSavingRef.current.has(messageId)) return
+    feedbackSavingRef.current.add(messageId)
+    setFeedbackSaving((previous) => ({ ...previous, [messageId]: true }))
+    try {
+      await updateMessage(messageId, { feedback })
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Umpan balik gagal disimpan. Coba lagi.")
+    } finally {
+      feedbackSavingRef.current.delete(messageId)
+      setFeedbackSaving((previous) => ({ ...previous, [messageId]: false }))
+    }
+  }, [updateMessage])
+
+  const handleSpeak = useCallback((messageId: string, text: string) => {
+    if (!("speechSynthesis" in window)) return
+    if (speakingMessageId === messageId) {
+      window.speechSynthesis.cancel()
+      setSpeakingMessageId(null)
+      return
+    }
+    window.speechSynthesis.cancel()
+    const utterance = new SpeechSynthesisUtterance(text)
+    utterance.lang = "id-ID"
+    utterance.onend = () => setSpeakingMessageId((current) => current === messageId ? null : current)
+    utterance.onerror = () => setSpeakingMessageId((current) => current === messageId ? null : current)
+    setSpeakingMessageId(messageId)
+    window.speechSynthesis.speak(utterance)
+  }, [speakingMessageId])
+
+  useEffect(() => () => {
+    if (typeof window !== "undefined" && "speechSynthesis" in window) window.speechSynthesis.cancel()
+  }, [])
+
+  const handleEditMessage = useCallback((messageId: string, text: string) => {
+    const previousInput = editMode?.previousInput ?? input
+    setEditMode({ messageId, previousInput })
+    setInput(text)
+    setSendError(null)
+    setFailedMessage(null)
+    window.requestAnimationFrame(() => textareaRef.current?.focus())
+  }, [editMode, input])
+
+  const cancelEdit = useCallback(() => {
+    if (!editMode) return
+    setInput(editMode.previousInput)
+    setEditMode(null)
+  }, [editMode])
+
+  const latestAssistantId = useMemo(() => {
+    for (let index = messages.length - 1; index >= 0; index -= 1) {
+      if (messages[index].role === "assistant") return messages[index].id
+    }
+    return null
+  }, [messages])
+  const lastMessage = messages[messages.length - 1]
+  const activeOfferId =
+    !sending && lastMessage?.role === "assistant" && lastMessage.id === latestAssistantId
+      ? latestAssistantId
+      : null
+  const editIndex = editMode ? messages.findIndex((message) => message.id === editMode.messageId) : -1
+  const hasAppliedAfterEdit =
+    editIndex >= 0 && messages.slice(editIndex + 1).some((message) => appliedMessageIds.has(message.id))
 
   const showWelcome = !historyLoading && !historyError && messages.length === 0 && !sending
 
@@ -580,19 +854,20 @@ export function ChatContent() {
           </div>
         ) : (
           <div className="space-y-4">
-            {messages.map((message) => {
+            {messages.map((message, messageIndex) => {
               const proposal = proposals[message.id]
               if (message.role === "user") {
                 return (
-                  <div key={message.id} className="animate-fade-in flex justify-end">
-                    <div className="max-w-[85%] sm:max-w-[78%]">
-                      <div className="whitespace-pre-wrap break-words rounded-2xl rounded-br-md bg-primary px-3.5 py-2.5 text-sm leading-relaxed text-primary-foreground shadow-sm">
-                        {message.text}
-                      </div>
-                      <p className="mt-1 pr-1 text-right text-2xs text-muted-foreground">
-                        {formatClock(message.createdAt)}
-                      </p>
-                    </div>
+                  <div key={message.id} className={cn("animate-fade-in transition-opacity motion-reduce:transition-none", editMode?.messageId === message.id && "opacity-45")}>
+                    <ChatMessageBubble
+                      id={message.id}
+                      role="user"
+                      text={message.text}
+                      createdAt={message.createdAt}
+                      canEdit={!message.local}
+                      editDisabled={sending}
+                      onEdit={handleEditMessage}
+                    />
                   </div>
                 )
               }
@@ -601,19 +876,92 @@ export function ChatContent() {
                 ? proposal.actions.map((action) => ({ action, view: describeAction(action) }))
                 : []
               const groups = groupProposalItems(items)
+              const noteOffer = offers[message.id]
+              const isActiveOffer = activeOfferId === message.id
 
               return (
-                <div key={message.id} className="animate-fade-in flex items-start gap-2">
-                  <span className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-full bg-primary/12 text-primary">
-                    <Bot className="size-4" />
-                  </span>
-                  <div className="min-w-0 flex-1 space-y-2">
-                    <div className="inline-block max-w-full">
-                      <div className="whitespace-pre-wrap break-words rounded-2xl rounded-tl-md border border-border bg-card px-3.5 py-2.5 text-sm leading-relaxed text-card-foreground shadow-card">
-                        {message.text}
-                      </div>
-                      <p className="mt-1 pl-1 text-2xs text-muted-foreground">{formatClock(message.createdAt)}</p>
-                    </div>
+                <div key={message.id} className="animate-fade-in min-w-0 space-y-2">
+                  <ChatMessageBubble
+                    id={message.id}
+                    role="assistant"
+                    text={message.text}
+                    createdAt={message.createdAt}
+                    sources={message.sources}
+                    feedback={message.feedback}
+                    noteSaved={message.noteSaved || noteOffer?.status === "saved"}
+                    canSave={!message.local && !proposal && Boolean(messages[messageIndex - 1]?.role === "user")}
+                    savingNote={noteOffer?.status === "saving"}
+                    feedbackSaving={feedbackSaving[message.id] === true}
+                    speaking={speakingMessageId === message.id}
+                    onSave={handleSaveNote}
+                    onFeedback={handleFeedback}
+                    onSpeak={handleSpeak}
+                  />
+
+                    {noteOffer?.searchEntryPoint ? (
+                      <iframe
+                        title="Saran pencarian Google"
+                        srcDoc={noteOffer.searchEntryPoint}
+                        sandbox="allow-scripts allow-popups allow-popups-to-escape-sandbox"
+                        referrerPolicy="no-referrer"
+                        scrolling="no"
+                        className="h-20 w-full max-w-xl rounded-xl border-0 bg-transparent"
+                      />
+                    ) : null}
+
+                    {noteOffer && isActiveOffer ? (
+                      noteOffer.status === "saved" ? (
+                        <div className="flex flex-wrap items-center gap-2 text-xs">
+                          <span className="inline-flex items-center gap-1.5 rounded-full bg-primary/10 px-2.5 py-1 font-semibold text-primary">
+                            <Check className="size-3.5" />
+                            Tersimpan di Catatan
+                          </span>
+                          <Link
+                            href="/notes"
+                            className="font-medium text-primary underline underline-offset-2 hover:text-primary/80"
+                          >
+                            Buka catatan
+                          </Link>
+                        </div>
+                      ) : noteOffer.status === "dismissed" ? (
+                        <p className="text-2xs text-muted-foreground">Tidak disimpan</p>
+                      ) : (
+                        <div className="rounded-2xl border border-border bg-card/70 p-2.5 shadow-card sm:max-w-lg">
+                          <p className="text-xs text-muted-foreground">Simpan jawaban ini ke Catatan?</p>
+                          {noteOffer.status === "error" && noteOffer.error ? (
+                            <p role="alert" className="mt-1.5 text-xs text-destructive">
+                              {noteOffer.error}
+                            </p>
+                          ) : null}
+                          <div className="mt-2 flex flex-wrap gap-2">
+                            <Button
+                              type="button"
+                              size="sm"
+                              className="rounded-xl"
+                              disabled={noteOffer.status === "saving"}
+                              onClick={() => void handleSaveNote(message.id)}
+                            >
+                              {noteOffer.status === "saving" ? (
+                                <Loader2 className="size-4 animate-spin" />
+                              ) : (
+                                <StickyNote className="size-4" />
+                              )}
+                              {noteOffer.status === "saving" ? "Menyimpan..." : "Simpan ke Catatan"}
+                            </Button>
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              className="rounded-xl"
+                              disabled={noteOffer.status === "saving"}
+                              onClick={() => handleDismissNote(message.id)}
+                            >
+                              Tidak usah
+                            </Button>
+                          </div>
+                        </div>
+                      )
+                    ) : null}
 
                     {proposal && items.length > 0 ? (
                       <div
@@ -701,7 +1049,6 @@ export function ChatContent() {
                         </div>
                       </div>
                     ) : null}
-                  </div>
                 </div>
               )
             })}
@@ -766,6 +1113,22 @@ export function ChatContent() {
       </div>
 
       <div className="shrink-0 border-t border-border/70 bg-background/95 px-4 pb-3 pt-3 backdrop-blur supports-[backdrop-filter]:bg-background/85 sm:px-6 lg:px-4">
+        {editMode ? (
+          <div className="mb-2 flex items-start gap-2 rounded-xl border border-primary/25 bg-primary/5 px-3 py-2">
+            <Pencil className="mt-0.5 size-4 shrink-0 text-primary" aria-hidden="true" />
+            <div className="min-w-0 flex-1">
+              <p className="text-xs font-semibold text-foreground">Mengedit pesan</p>
+              {hasAppliedAfterEdit ? (
+                <p className="mt-0.5 text-2xs leading-relaxed text-muted-foreground">
+                  Perubahan data yang sudah diterapkan tidak ikut dibatalkan.
+                </p>
+              ) : null}
+            </div>
+            <button type="button" aria-label="Batal mengedit" title="Batal mengedit" onClick={cancelEdit} className="flex size-9 shrink-0 items-center justify-center rounded-full text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring">
+              <X className="size-4" />
+            </button>
+          </div>
+        ) : null}
         <form
           onSubmit={(event) => {
             event.preventDefault()

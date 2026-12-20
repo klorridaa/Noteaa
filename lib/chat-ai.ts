@@ -1,3 +1,5 @@
+import { normalizeSources, type ChatSource } from "./chat-lookup"
+
 export const DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
 export const DEFAULT_GEMINI_FALLBACK_MODEL = "gemini-3.1-flash-lite"
 
@@ -447,4 +449,207 @@ export async function callGemini(options: {
   }
   logGeminiResult(failure)
   return failure
+}
+
+export type GeminiTextGrounding = {
+  sources: ChatSource[]
+  searchEntryPoint: string | null
+}
+
+export type GeminiTextSuccess = {
+  ok: true
+  content: string
+  finishReason: string | null
+  promptBlockReason: string | null
+  usage: GeminiUsage
+  model: string
+  durationMs: number
+  grounding: GeminiTextGrounding
+}
+
+export type GeminiTextFailure = {
+  ok: false
+  kind: "timeout" | "http" | "network" | "parse"
+  httpStatus?: number
+  apiStatus?: string
+  apiReason?: string
+  detail?: string
+  model: string
+  durationMs: number
+}
+
+export type GeminiTextResult = GeminiTextSuccess | GeminiTextFailure
+
+const MAX_SEARCH_ENTRY_HTML_LENGTH = 60_000
+
+function readTextGrounding(firstCandidate: Record<string, unknown> | null): GeminiTextGrounding {
+  if (!firstCandidate || !isRecord(firstCandidate.groundingMetadata)) {
+    return { sources: [], searchEntryPoint: null }
+  }
+  const metadata = firstCandidate.groundingMetadata
+  const rawSources: unknown[] = []
+  if (Array.isArray(metadata.groundingChunks)) {
+    for (const chunk of metadata.groundingChunks) {
+      if (!isRecord(chunk) || !isRecord(chunk.web)) continue
+      rawSources.push({ title: chunk.web.title, url: chunk.web.uri })
+    }
+  }
+  const rendered =
+    isRecord(metadata.searchEntryPoint) && typeof metadata.searchEntryPoint.renderedContent === "string"
+      ? metadata.searchEntryPoint.renderedContent.trim()
+      : ""
+  return {
+    sources: normalizeSources(rawSources),
+    searchEntryPoint: rendered ? rendered.slice(0, MAX_SEARCH_ENTRY_HTML_LENGTH) : null,
+  }
+}
+
+/**
+ * Single plain-text Gemini call (no JSON mode) used for Stage 2 with the
+ * Grounding with Google Search tool or for the one-call knowledge fallback.
+ * No retries here so the route can switch to the fallback within its budget.
+ */
+export async function callGeminiText(options: {
+  apiKey: string
+  model: string
+  systemInstruction: string
+  contents: GeminiContent[]
+  maxOutputTokens?: number
+  timeoutMs: number
+  useGoogleSearch?: boolean
+}): Promise<GeminiTextResult> {
+  const model = resolveGeminiModelName(options.model, DEFAULT_GEMINI_MODEL)
+  const timeoutMs = Math.max(1_000, options.timeoutMs)
+  const maxOutputTokens = Math.max(
+    128,
+    Math.min(options.maxOutputTokens ?? DEFAULT_MAX_OUTPUT_TOKENS, MAX_OUTPUT_TOKENS_CAP),
+  )
+  const toolName = options.useGoogleSearch ? "google_search" : "none"
+  const startedAt = Date.now()
+  const controller = new AbortController()
+  let timedOut = false
+  const timeoutId = setTimeout(() => {
+    timedOut = true
+    controller.abort()
+  }, timeoutMs)
+
+  const generationConfig: Record<string, unknown> = {
+    temperature: 0.3,
+    maxOutputTokens,
+  }
+  const thinkingLevel = thinkingLevelForModel(model)
+  if (thinkingLevel) {
+    generationConfig.thinkingConfig = { thinkingLevel }
+  }
+  const requestBody: Record<string, unknown> = {
+    systemInstruction: { parts: [{ text: options.systemInstruction }] },
+    contents: options.contents,
+    generationConfig,
+  }
+  if (options.useGoogleSearch) {
+    requestBody.tools = [{ google_search: {} }]
+  }
+
+  try {
+    const response = await fetch(`${GEMINI_API_BASE}/${encodeURIComponent(model)}:generateContent`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-goog-api-key": options.apiKey,
+      },
+      body: JSON.stringify(requestBody),
+      signal: controller.signal,
+      cache: "no-store",
+    })
+    const rawBody = await response.text()
+    const durationMs = Date.now() - startedAt
+
+    if (!response.ok) {
+      let apiStatus = ""
+      let apiReason = ""
+      let detail = ""
+      try {
+        const parsed: unknown = rawBody ? JSON.parse(rawBody) : null
+        if (isRecord(parsed) && isRecord(parsed.error)) {
+          if (typeof parsed.error.status === "string") apiStatus = parsed.error.status
+          if (typeof parsed.error.message === "string") detail = parsed.error.message.slice(0, 300)
+          if (Array.isArray(parsed.error.details)) {
+            const withReason = parsed.error.details.find(
+              (item): item is { reason: string } => isRecord(item) && typeof item.reason === "string",
+            )
+            apiReason = withReason?.reason ?? ""
+          }
+        }
+      } catch {
+        // Ignore malformed error payloads; status code is still useful.
+      }
+      console.warn(
+        `[chat] gemini text model=${model} tool=${toolName} timeoutMs=${timeoutMs} status=${response.status} apiStatus=${apiStatus || "-"} apiReason=${apiReason || "-"} durationMs=${durationMs} detail=${sanitizeForLog(detail || response.statusText || "-")}`,
+      )
+      return { ok: false, kind: "http", httpStatus: response.status, apiStatus, apiReason, detail, model, durationMs }
+    }
+
+    let parsed: unknown
+    try {
+      parsed = rawBody ? JSON.parse(rawBody) : null
+    } catch {
+      console.warn(`[chat] gemini text model=${model} tool=${toolName} status=${response.status} durationMs=${durationMs} error=invalid_json`)
+      return { ok: false, kind: "parse", httpStatus: response.status, detail: "Respons Gemini bukan JSON valid.", model, durationMs }
+    }
+
+    const firstCandidate =
+      isRecord(parsed) && Array.isArray(parsed.candidates) && isRecord(parsed.candidates[0])
+        ? parsed.candidates[0]
+        : null
+    const finishReason =
+      firstCandidate && typeof firstCandidate.finishReason === "string" ? firstCandidate.finishReason : null
+    const promptBlockReason =
+      isRecord(parsed) &&
+      isRecord(parsed.promptFeedback) &&
+      typeof parsed.promptFeedback.blockReason === "string" &&
+      parsed.promptFeedback.blockReason !== "BLOCK_REASON_UNSPECIFIED"
+        ? parsed.promptFeedback.blockReason
+        : null
+    let content = ""
+    if (firstCandidate && isRecord(firstCandidate.content) && Array.isArray(firstCandidate.content.parts)) {
+      content = firstCandidate.content.parts
+        .filter(
+          (part): part is { text: string } =>
+            isRecord(part) && typeof part.text === "string" && part.thought !== true,
+        )
+        .map((part) => part.text)
+        .join("")
+        .trim()
+    }
+    const usage = readUsage(parsed)
+    const grounding = readTextGrounding(firstCandidate)
+    console.info(
+      `[chat] gemini text model=${model} tool=${toolName} timeoutMs=${timeoutMs} status=${response.status} durationMs=${durationMs} finishReason=${finishReason ?? "-"} blockReason=${promptBlockReason ?? "-"} promptTokens=${usage.promptTokens} outputTokens=${usage.outputTokens} thoughtTokens=${usage.thoughtTokens} totalTokens=${usage.totalTokens} sources=${grounding.sources.length}`,
+    )
+    return {
+      ok: true,
+      content,
+      finishReason,
+      promptBlockReason,
+      usage,
+      model,
+      durationMs,
+      grounding,
+    }
+  } catch (error) {
+    const durationMs = Date.now() - startedAt
+    const errorName = error instanceof Error ? error.name : "UnknownError"
+    if (timedOut || controller.signal.aborted || errorName === "AbortError" || errorName === "TimeoutError") {
+      console.warn(
+        `[chat] gemini text model=${model} tool=${toolName} timeoutMs=${timeoutMs} status=timeout error=${errorName} durationMs=${durationMs}`,
+      )
+      return { ok: false, kind: "timeout", model, durationMs }
+    }
+    console.warn(
+      `[chat] gemini text model=${model} tool=${toolName} timeoutMs=${timeoutMs} status=error error=${errorName} durationMs=${durationMs} detail=${sanitizeForLog(error instanceof Error ? error.message : "unknown")}`,
+    )
+    return { ok: false, kind: "network", model, durationMs }
+  } finally {
+    clearTimeout(timeoutId)
+  }
 }
