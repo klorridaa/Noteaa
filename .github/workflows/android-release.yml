@@ -221,7 +221,19 @@ jobs:
             exit 1
           fi
 
-          # 5) Cek checksum yang akan diunggah.
+          # 5) Pastikan komponen TWA wajib ada di manifest APK (mencegah crash saat start).
+          MANIFEST_XML="$("${BUILD_TOOLS}/aapt2" dump xmltree "${APK}" --file AndroidManifest.xml)"
+          for component in \
+            "cc.cd.noteaa.app.NoteaaLauncherActivity" \
+            "com.google.androidbrowserhelper.trusted.ManageDataLauncherActivity"; do
+            if ! echo "${MANIFEST_XML}" | grep -q "${component}"; then
+              echo "::error::Komponen ${component} tidak ada di AndroidManifest APK."
+              exit 1
+            fi
+          done
+          echo "Komponen launcher dan ManageDataLauncherActivity ada di manifest APK."
+
+          # 6) Cek checksum yang akan diunggah.
           (cd "${ARTIFACTS}" && sha256sum -c "Noteaa-v${VERSION}.apk.sha256" && sha256sum -c "Noteaa-v${VERSION}.aab.sha256")
 
       - name: Create GitHub Release

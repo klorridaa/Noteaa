@@ -27,7 +27,9 @@ android/
     ├── build.gradle.kts          # versi dari tag git, signing dari env/properti
     ├── proguard-rules.pro
     └── src/main/
-        ├── AndroidManifest.xml   # LauncherActivity, host, splash, delegasi notifikasi
+        ├── AndroidManifest.xml   # NoteaaLauncherActivity, ManageDataLauncherActivity, host,
+        │                         # splash, delegasi notifikasi
+        ├── java/cc/cd/noteaa/app/NoteaaLauncherActivity.java
         └── res/
             ├── mipmap-anydpi-v26/ic_launcher*.xml   # adaptive icon + monochrome
             ├── mipmap-{m,h,xh,xxh,xxxh}dpi/          # ikon legacy
@@ -41,9 +43,20 @@ android/
             └── xml/filepaths.xml     # FileProvider untuk transfer gambar splash
 ```
 
-Tidak ada kode Java/Kotlin kustom: `LauncherActivity`, `DelegationService`,
-`FocusActivity`, dan `NotificationPermissionRequestActivity` berasal dari
+Satu-satunya kode Java kustom adalah `NoteaaLauncherActivity`, subclass tipis dari
+`LauncherActivity` library yang menangkap kegagalan tak terduga saat start dan
+membuka `https://noteaa.cc.cd` di browser sebagai fallback agar aplikasi tidak
+force close. `ManageDataLauncherActivity`, `FocusActivity`,
+`NotificationPermissionRequestActivity`, dan `DelegationService` berasal dari
 library `android-browser-helper`.
+
+`ManageDataLauncherActivity` wajib dideklarasikan di `AndroidManifest.xml`
+(termasuk metadata `android.support.customtabs.trusted.MANAGE_SPACE_URL` dan
+`android:manageSpaceActivity` di `<application>`). Library memanggil
+`setComponentEnabledSetting()` untuk komponen tersebut saat `LauncherActivity`
+start; tanpa deklarasi itu aplikasi crash dengan
+`IllegalArgumentException: Component class ... ManageDataLauncherActivity does
+not exist`.
 
 ## Sisi web yang dibutuhkan TWA
 
@@ -159,8 +172,10 @@ Gradle 8.13 (dengan cache) → decode keystore ke direktori sementara runner →
 3. sertifikat AAB dibandingkan dengan sidik jari yang sama,
 4. `aapt2 dump badging` memastikan package `cc.cd.noteaa.app`, `versionName`
    sesuai tag, `versionCode` sesuai, dan `targetSdkVersion` 36,
-5. checksum dicek ulang,
-6. keystore sementara selalu dihapus (`if: always()`).
+5. `aapt2 dump xmltree` memastikan `NoteaaLauncherActivity` dan
+   `ManageDataLauncherActivity` ada di manifest APK,
+6. checksum dicek ulang,
+7. keystore sementara selalu dihapus (`if: always()`).
 
 Jika berhasil, workflow membuat GitHub Release berjudul `Noteaa vX.Y.Z` dengan
 catatan rilis otomatis dari riwayat commit dan melampirkan APK, AAB, serta
