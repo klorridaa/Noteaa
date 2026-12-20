@@ -180,8 +180,8 @@ Gradle 8.13 (dengan cache) → decode keystore ke direktori sementara runner →
 Jika berhasil, workflow membuat GitHub Release berjudul `Noteaa vX.Y.Z` dengan
 catatan rilis otomatis dari riwayat commit dan melampirkan APK, AAB, serta
 masing-masing checksum `.sha256`. Versi dengan akhiran pra-rilis (mis.
-`v1.0.0-beta.1`) otomatis ditandai *prerelease*. Rilis pertama yang sudah
-terbit: [Noteaa v1.0.0](https://github.com/klorridaa/Noteaa/releases/tag/v1.0.0).
+`v1.0.0-beta.1`) otomatis ditandai *prerelease*. Rilis terbaru:
+[Noteaa v1.0.1](https://github.com/klorridaa/Noteaa/releases/tag/v1.0.1).
 
 ### Cara merilis versi baru
 
