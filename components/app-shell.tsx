@@ -409,7 +409,7 @@ export function AppShell({ children }: { children: ReactNode }) {
 
               <DailyReminderBell />
 
-              <div className="flex h-11 items-center justify-center lg:hidden">
+              <div className="flex h-11 w-10 items-center justify-center lg:hidden">
                 <UserButton />
               </div>
             </div>
