@@ -18,6 +18,15 @@ Tampilan dibuat mobile-first dengan nuansa aplikasi native: bottom navigation di
 - **Tema otomatis** — mengikuti mode terang/gelap perangkat secara langsung tanpa tombol manual.
 - **Bahasa Indonesia** — seluruh antarmuka, format tanggal, dan pesan error menggunakan bahasa Indonesia.
 
+## Aplikasi Android
+
+Noteaa juga tersedia sebagai aplikasi Android berbentuk **Trusted Web Activity** (membuka `https://noteaa.cc.cd` di Chrome layar penuh) dengan Application ID `cc.cd.noteaa.app`.
+
+- Unduh APK bertanda tangan dari halaman [Releases](https://github.com/klorridaa/Noteaa/releases).
+- Sumber proyek Android ada di folder [`android/`](android/), dan workflow rilis otomatis ada di [`.github/workflows/android-release.yml`](.github/workflows/android-release.yml).
+- Panduan lengkap (cara rilis versi baru, daftar secret, backup keystore, instalasi APK, dan Google Play) ada di [`docs/ANDROID.md`](docs/ANDROID.md).
+- Isi aplikasi mengikuti web secara otomatis; rilis Android baru hanya perlu bila pembungkusnya berubah.
+
 ## Teknologi
 
 - [Next.js 16](https://nextjs.org/) (App Router) + React 19 + TypeScript

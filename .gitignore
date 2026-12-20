@@ -37,6 +37,24 @@ serviceAccountKey*.json
 # ===== Vercel =====
 .vercel
 
+# ===== Android (proyek TWA di folder android/) =====
+# Keystore, properti signing lokal, dan output build tidak boleh masuk repo.
+*.jks
+*.keystore
+*.p12
+*.pfx
+keystore.properties
+signing.properties
+release-signing.properties
+android/local.properties
+android/.gradle/
+android/build/
+android/app/build/
+android/.kotlin/
+android/captures/
+android/.idea/
+android/*.iml
+
 # ===== Editor & OS =====
 .idea/
 .vscode/

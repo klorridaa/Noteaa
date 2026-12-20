@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Noteaa</string>
+    <!-- Sidik jari sertifikat rilis (publik). Harus sama dengan
+         public/.well-known/assetlinks.json di repo web. -->
+    <string name="asset_statements" translatable="false">[{"relation":["delegate_permission/common.handle_all_urls"],"target":{"namespace":"android_app","package_name":"cc.cd.noteaa.app","sha256_cert_fingerprints":["A3:FA:D9:84:20:CE:B9:DD:F9:88:BC:8B:FE:0C:B3:53:7B:B1:0B:4B:72:FA:9A:03:3F:B6:AB:7F:42:CC:34:0E"]}}]</string>
+</resources>

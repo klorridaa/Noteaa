@@ -1,0 +1,232 @@
+name: Android Release
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Versi rilis tanpa awalan v (mis. 1.0.1). Kosongkan untuk menaikkan patch dari tag terakhir."
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: android-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Build, verify, and publish signed Noteaa Android release
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up JDK 17 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK packages
+        run: |
+          set -euo pipefail
+          yes | sdkmanager --licenses > /dev/null 2>&1 || true
+          sdkmanager "platforms;android-36" "build-tools;36.0.0" "platform-tools" > /dev/null
+          echo "Android SDK: $ANDROID_HOME"
+          ls "$ANDROID_HOME/build-tools/36.0.0" | head -n 5
+
+      - name: Set up Gradle (with cache)
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.13"
+
+      - name: Resolve version, tag, and versionCode
+        id: version
+        env:
+          DISPATCH_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          if [ "${{ github.event_name }}" = "push" ]; then
+            TAG="${GITHUB_REF_NAME}"
+          else
+            INPUT="${DISPATCH_VERSION:-}"
+            INPUT="${INPUT#v}"
+            if [ -z "$INPUT" ]; then
+              LATEST="$(git describe --tags --abbrev=0 --match 'v*' 2>/dev/null || echo v0.0.0)"
+              BASE="${LATEST#v}"
+              BASE="${BASE%%-*}"
+              IFS=. read -r MA MI PA <<< "$BASE"
+              INPUT="${MA:-0}.${MI:-0}.$(( ${PA:-0} + 1 ))"
+            fi
+            TAG="v${INPUT}"
+            if git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null; then
+              echo "::error::Tag ${TAG} sudah ada. Gunakan versi lain."
+              exit 1
+            fi
+          fi
+          VERSION="${TAG#v}"
+          if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Format versi tidak valid: ${VERSION}"
+            exit 1
+          fi
+          BASE="${VERSION%%-*}"
+          IFS=. read -r MA MI PA <<< "$BASE"
+          VERSION_CODE=$(( 10#${MA} * 10000 + 10#${MI} * 100 + 10#${PA} ))
+          if [ "$VERSION_CODE" -le 0 ]; then
+            echo "::error::versionCode tidak valid: ${VERSION_CODE}"
+            exit 1
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "version_code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
+          echo "Release: ${TAG} (versionName=${VERSION}, versionCode=${VERSION_CODE})"
+
+      - name: Decode release keystore to temporary runner directory
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          set -euo pipefail
+          if [ -z "${ANDROID_KEYSTORE_BASE64:-}" ]; then
+            echo "::error::Secret ANDROID_KEYSTORE_BASE64 belum diatur."
+            exit 1
+          fi
+          KEYSTORE_PATH="${RUNNER_TEMP}/noteaa-release.keystore"
+          umask 077
+          printf '%s' "${ANDROID_KEYSTORE_BASE64}" | base64 --decode > "${KEYSTORE_PATH}"
+          if [ ! -s "${KEYSTORE_PATH}" ]; then
+            echo "::error::Gagal mendekode keystore."
+            exit 1
+          fi
+          echo "ANDROID_KEYSTORE_PATH=${KEYSTORE_PATH}" >> "$GITHUB_ENV"
+
+      - name: Build signed release APK and AAB
+        working-directory: android
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          for name in ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD; do
+            if [ -z "${!name:-}" ]; then
+              echo "::error::Secret ${name} belum diatur."
+              exit 1
+            fi
+          done
+          gradle --no-daemon --stacktrace \
+            assembleRelease bundleRelease \
+            -PversionName="${{ steps.version.outputs.version }}" \
+            -PversionCode="${{ steps.version.outputs.version_code }}"
+
+      - name: Prepare named artifacts and SHA-256 checksums
+        id: artifacts
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          OUT="${RUNNER_TEMP}/artifacts"
+          mkdir -p "${OUT}"
+          APK_SRC="android/app/build/outputs/apk/release/app-release.apk"
+          AAB_SRC="android/app/build/outputs/bundle/release/app-release.aab"
+          test -s "${APK_SRC}" || { echo "::error::APK rilis tidak ditemukan"; exit 1; }
+          test -s "${AAB_SRC}" || { echo "::error::AAB rilis tidak ditemukan"; exit 1; }
+          cp "${APK_SRC}" "${OUT}/Noteaa-v${VERSION}.apk"
+          cp "${AAB_SRC}" "${OUT}/Noteaa-v${VERSION}.aab"
+          (
+            cd "${OUT}"
+            sha256sum "Noteaa-v${VERSION}.apk" > "Noteaa-v${VERSION}.apk.sha256"
+            sha256sum "Noteaa-v${VERSION}.aab" > "Noteaa-v${VERSION}.aab.sha256"
+          )
+          echo "out=${OUT}" >> "$GITHUB_OUTPUT"
+          ls -lh "${OUT}"
+          cat "${OUT}/Noteaa-v${VERSION}.apk.sha256" "${OUT}/Noteaa-v${VERSION}.aab.sha256"
+
+      - name: Verify APK signature, certificate fingerprint, and package metadata
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          VERSION_CODE: ${{ steps.version.outputs.version_code }}
+          ARTIFACTS: ${{ steps.artifacts.outputs.out }}
+        run: |
+          set -euo pipefail
+          APK="${ARTIFACTS}/Noteaa-v${VERSION}.apk"
+          AAB="${ARTIFACTS}/Noteaa-v${VERSION}.aab"
+          BUILD_TOOLS="${ANDROID_HOME}/build-tools/36.0.0"
+          SIGNER_OUT="${RUNNER_TEMP}/apksigner-verify.txt"
+
+          # 1) Tanda tangan APK valid (v1/v2/v3).
+          "${BUILD_TOOLS}/apksigner" verify --verbose --print-certs "${APK}" | tee "${SIGNER_OUT}"
+
+          CERT_SHA256="$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' "${SIGNER_OUT}" | head -n 1 | tr -d '[:space:]' | tr '[:lower:]' '[:upper:]')"
+          if [ -z "${CERT_SHA256}" ]; then
+            echo "::error::Tidak bisa membaca sidik jari sertifikat APK."
+            exit 1
+          fi
+          echo "Sidik jari SHA-256 sertifikat APK (publik): ${CERT_SHA256}"
+
+          # 2) Bandingkan dengan public/.well-known/assetlinks.json.
+          EXPECTED="$(jq -r '.[0].target.sha256_cert_fingerprints[0]' public/.well-known/assetlinks.json | tr -d ':' | tr '[:lower:]' '[:upper:]')"
+          echo "Sidik jari SHA-256 di assetlinks.json: ${EXPECTED}"
+          if [ "${CERT_SHA256}" != "${EXPECTED}" ]; then
+            echo "::error::Sidik jari APK (${CERT_SHA256}) berbeda dari assetlinks.json (${EXPECTED})."
+            exit 1
+          fi
+
+          # 3) Pastikan AAB ditandatangani sertifikat yang sama.
+          keytool -printcert -jarfile "${AAB}" > "${RUNNER_TEMP}/aab-cert.txt"
+          AAB_SHA256="$(sed -n 's/^[[:space:]]*SHA256:[[:space:]]*//p' "${RUNNER_TEMP}/aab-cert.txt" | head -n 1 | tr -d '[:space:]' | tr '[:lower:]' '[:upper:]')"
+          if [ "${AAB_SHA256}" != "${EXPECTED}" ]; then
+            echo "::error::Sidik jari AAB (${AAB_SHA256}) tidak cocok dengan assetlinks.json (${EXPECTED})."
+            exit 1
+          fi
+          echo "AAB ditandatangani sertifikat yang sama."
+
+          # 4) Package, versionName, versionCode, minSdk, targetSdk.
+          BADGING="$("${BUILD_TOOLS}/aapt2" dump badging "${APK}")"
+          echo "${BADGING}" | grep -E "^(package|sdkVersion|targetSdkVersion):"
+          if ! echo "${BADGING}" | grep -q "^package: name='cc.cd.noteaa.app' versionCode='${VERSION_CODE}' versionName='${VERSION}'"; then
+            echo "::error::Package/version APK tidak sesuai (harus cc.cd.noteaa.app, versionName=${VERSION}, versionCode=${VERSION_CODE})."
+            exit 1
+          fi
+          if ! echo "${BADGING}" | grep -q "^targetSdkVersion:'36'"; then
+            echo "::error::targetSdkVersion APK bukan 36."
+            exit 1
+          fi
+
+          # 5) Cek checksum yang akan diunggah.
+          (cd "${ARTIFACTS}" && sha256sum -c "Noteaa-v${VERSION}.apk.sha256" && sha256sum -c "Noteaa-v${VERSION}.aab.sha256")
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.version.outputs.tag }}
+          VERSION: ${{ steps.version.outputs.version }}
+          ARTIFACTS: ${{ steps.artifacts.outputs.out }}
+        run: |
+          set -euo pipefail
+          ARGS=(--title "Noteaa v${VERSION}" --generate-notes --target "${GITHUB_SHA}")
+          if [[ "${VERSION}" == *-* ]]; then
+            ARGS+=(--prerelease)
+          fi
+          gh release create "${TAG}" "${ARTIFACTS}"/* "${ARGS[@]}"
+          echo "Release ${TAG} dibuat."
+
+      - name: Remove temporary keystore and verification files
+        if: always()
+        run: |
+          set -euo pipefail
+          for f in "${RUNNER_TEMP}/noteaa-release.keystore" "${RUNNER_TEMP}/apksigner-verify.txt" "${RUNNER_TEMP}/aab-cert.txt"; do
+            if [ -f "$f" ]; then
+              shred -u "$f" 2>/dev/null || rm -f "$f"
+            fi
+          done
+          echo "File sementara sudah dibersihkan."

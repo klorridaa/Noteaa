@@ -4,6 +4,7 @@ import { Plus_Jakarta_Sans } from "next/font/google"
 import { Analytics } from "@vercel/analytics/next"
 import { ThemeProvider } from "@/components/theme-provider"
 import { ClerkThemeProvider } from "@/components/clerk-theme-provider"
+import { PwaRegister } from "@/components/pwa-register"
 import "./globals.css"
 
 const jakarta = Plus_Jakarta_Sans({
@@ -21,11 +22,22 @@ export const metadata: Metadata = {
   description:
     "Noteaa membantumu mengelola tugas, jadwal kalender, catatan, dan project dalam satu tempat, lengkap dengan asisten AI berbahasa Indonesia.",
   applicationName: "Noteaa",
+  manifest: "/manifest.webmanifest",
+  appleWebApp: {
+    capable: true,
+    title: "Noteaa",
+    statusBarStyle: "black-translucent",
+  },
+  formatDetection: {
+    telephone: false,
+  },
   icons: {
     icon: [
       { url: "/icon-light-32x32.png", media: "(prefers-color-scheme: light)" },
       { url: "/icon-dark-32x32.png", media: "(prefers-color-scheme: dark)" },
       { url: "/icon.svg", type: "image/svg+xml" },
+      { url: "/android-chrome-192x192.png", sizes: "192x192", type: "image/png" },
+      { url: "/android-chrome-512x512.png", sizes: "512x512", type: "image/png" },
     ],
     apple: "/apple-icon.png",
   },
@@ -59,6 +71,7 @@ export default function RootLayout({
         >
           <ClerkThemeProvider>{children}</ClerkThemeProvider>
         </ThemeProvider>
+        <PwaRegister />
         <Analytics />
       </body>
     </html>

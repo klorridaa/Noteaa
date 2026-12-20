@@ -1,0 +1,20 @@
+# Gradle & build
+.gradle/
+build/
+/app/build/
+/local.properties
+*.iml
+.idea/
+captures/
+.externalNativeBuild/
+.cxx/
+.kotlin/
+
+# Signing — JANGAN pernah commit keystore atau kredensial
+*.jks
+*.keystore
+keystore.properties
+signing.properties
+release-signing.properties
+*.p12
+*.pfx
