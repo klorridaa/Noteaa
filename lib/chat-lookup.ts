@@ -533,8 +533,9 @@ function isCapitalizedPersonName(value: string): boolean {
 }
 
 /**
- * Detects questions asking about a non-public individual by name so the server
- * refuses politely without searching the web, even if Stage 1 requested lookup.
+ * Detects name-based questions about a possibly non-public individual. Used
+ * only for reply fallback hygiene (e.g. replacing an old privacy refusal or
+ * empty reply with a helpful not-found message); it never blocks web lookup.
  */
 export function isPrivatePersonQuery(message: string): boolean {
   const target = extractPersonTarget(message)

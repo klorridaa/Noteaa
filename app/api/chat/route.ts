@@ -349,7 +349,8 @@ export async function POST(request: Request) {
 
     // Deterministic guards run before any Gemini call so dangerous topics and
     // explicit requests for other people's sensitive data from the public web
-    // are refused. Name questions about the user's own workspace are allowed.
+    // are refused. Questions about names/entities are allowed to use web search
+    // when internal Noteaa data is missing or additional context is needed.
     if (isDangerousRequest(trimmedMessage)) {
       console.info(
         `[chat] lookup used=false mode=dangerous stage1Ms=0 totalMs=${Date.now() - requestStartedAt} sources=0`,
@@ -496,13 +497,9 @@ export async function POST(request: Request) {
     const hasActionIntent = parsed.actions.length > 0 || looksLikeActionPromise(baseReply)
 
     let lookupQuery = normalizeLookupQuery(parsed.lookup)
-    const lookupSuppressedForInternal =
-      Boolean(lookupQuery) &&
-      (hasActionIntent ||
-        isPersonalDataRequest(trimmedMessage) ||
-        internalReferences.length > 0 ||
-        isPrivatePersonQuery(trimmedMessage))
-    if (lookupQuery && lookupSuppressedForInternal) {
+    const lookupSuppressedForPersonalData =
+      Boolean(lookupQuery) && (hasActionIntent || isPersonalDataRequest(trimmedMessage))
+    if (lookupQuery && lookupSuppressedForPersonalData) {
       lookupQuery = null
     }
 
@@ -637,7 +634,7 @@ export async function POST(request: Request) {
       (!reply.trim() ||
         isInternalPrivacyRefusal(reply) ||
         (internalReferences.length > 0 && isSearchPromiseReply(reply)) ||
-        (lookupSuppressedForInternal && isSearchPromiseReply(reply)))
+        (lookupSuppressedForPersonalData && isSearchPromiseReply(reply)))
     if (shouldReplaceInternalReply) {
       reply =
         internalReferences.length > 0
