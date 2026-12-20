@@ -154,6 +154,61 @@ function describeAction(action: ChatAction): {
   }
 }
 
+type ProposalItem = {
+  action: ChatAction
+  view: ReturnType<typeof describeAction>
+}
+
+type ProposalGroup = {
+  key: "project" | "task" | "other"
+  label: string
+  items: ProposalItem[]
+}
+
+function actionDueDate(action: ChatAction): string {
+  if (action.type === "create_task") return action.dueDate
+  if (action.type === "update_task") return action.updates.dueDate ?? ""
+  return ""
+}
+
+function groupProposalItems(items: ProposalItem[]): ProposalGroup[] {
+  const projectItems = items
+    .filter((item) => item.action.type.endsWith("_project"))
+    .sort(
+      (a, b) =>
+        (a.action.type === "create_project" ? 0 : 1) - (b.action.type === "create_project" ? 0 : 1),
+    )
+  const taskItems = items
+    .filter((item) => item.action.type.endsWith("_task"))
+    .sort((a, b) => {
+      const dueA = actionDueDate(a.action)
+      const dueB = actionDueDate(b.action)
+      if (dueA && dueB) return dueA.localeCompare(dueB)
+      if (dueA) return -1
+      if (dueB) return 1
+      return a.view.detail.localeCompare(b.view.detail, "id-ID")
+    })
+  const otherItems = items.filter(
+    (item) => !item.action.type.endsWith("_project") && !item.action.type.endsWith("_task"),
+  )
+
+  const groups: ProposalGroup[] = []
+  if (projectItems.length > 0) groups.push({ key: "project", label: "Project", items: projectItems })
+  if (taskItems.length > 0) groups.push({ key: "task", label: "Tugas", items: taskItems })
+  if (otherItems.length > 0) groups.push({ key: "other", label: "Lainnya", items: otherItems })
+  return groups
+}
+
+function orderActionsForApply(actions: ChatAction[]): ChatAction[] {
+  const rank = (action: ChatAction) => {
+    if (action.type === "create_project") return 0
+    if (action.type === "update_project" || action.type === "delete_project") return 1
+    if (action.type.endsWith("_task")) return 2
+    return 3
+  }
+  return [...actions].sort((a, b) => rank(a) - rank(b))
+}
+
 function ActionIcon({ kind }: { kind: "create" | "update" | "delete" }) {
   if (kind === "create") return <Plus className="size-4" />
   if (kind === "update") return <Pencil className="size-3.5" />
@@ -189,6 +244,7 @@ export function ChatContent() {
   const shouldStickToBottomRef = useRef(true)
   const hasCompletedInitialScrollRef = useRef(false)
   const textareaRef = useRef<HTMLTextAreaElement | null>(null)
+  const applyingRef = useRef<Set<string>>(new Set())
 
   const messages: UiMessage[] = useMemo(() => {
     const persisted: UiMessage[] = storedMessages
@@ -216,6 +272,31 @@ export function ChatContent() {
       element.scrollTop = element.scrollHeight
     }
   }, [])
+
+  const scrollProposalIntoView = useCallback(
+    (messageId: string, behavior: ScrollBehavior = "smooth") => {
+      const container = scrollRef.current
+      if (!container) return
+      const cards = Array.from(container.querySelectorAll<HTMLElement>("[data-proposal-id]"))
+      const card = cards.find((element) => element.dataset.proposalId === messageId)
+      if (!card) return
+      const containerRect = container.getBoundingClientRect()
+      const cardRect = card.getBoundingClientRect()
+      const prefersReduced =
+        typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches
+      const scrollBehavior = prefersReduced ? "auto" : behavior
+      let delta = 0
+      if (cardRect.top < containerRect.top + 8) {
+        delta = cardRect.top - containerRect.top - 8
+      } else if (cardRect.bottom > containerRect.bottom - 8) {
+        delta = cardRect.bottom - containerRect.bottom + 8
+      }
+      if (delta !== 0) {
+        container.scrollTo({ top: container.scrollTop + delta, behavior: scrollBehavior })
+      }
+    },
+    [],
+  )
 
   const handleScroll = useCallback(() => {
     const element = scrollRef.current
@@ -247,7 +328,23 @@ export function ChatContent() {
     if (!shouldStickToBottomRef.current) return
     const frame = window.requestAnimationFrame(() => scrollToBottom("smooth"))
     return () => window.cancelAnimationFrame(frame)
-  }, [messages.length, proposals, sending, sendError, historyLoading, scrollToBottom])
+  }, [messages.length, sending, sendError, historyLoading, scrollToBottom])
+
+  // Bring a newly rendered proposal card fully into view, including its buttons.
+  useEffect(() => {
+    if (historyLoading || !hasCompletedInitialScrollRef.current) return
+    const ids = Object.keys(proposals)
+    const latestId = ids[ids.length - 1]
+    if (!latestId || proposals[latestId]?.applying) return
+    shouldStickToBottomRef.current = true
+    const run = () => scrollProposalIntoView(latestId)
+    const frame = window.requestAnimationFrame(run)
+    const timer = window.setTimeout(run, 180)
+    return () => {
+      window.cancelAnimationFrame(frame)
+      window.clearTimeout(timer)
+    }
+  }, [historyLoading, proposals, scrollProposalIntoView])
 
   const requestAssistant = useCallback(
     async (text: string) => {
@@ -360,7 +457,9 @@ export function ChatContent() {
 
   const handleApply = useCallback(async (messageId: string, actions: ChatAction[]) => {
     const proposal = proposals[messageId]
-    if (!proposal || proposal.applying) return
+    if (!proposal || proposal.applying || applyingRef.current.has(messageId)) return
+    applyingRef.current.add(messageId)
+    const orderedActions = orderActionsForApply(actions)
     setProposals((previous) => ({
       ...previous,
       [messageId]: { ...previous[messageId], applying: true },
@@ -369,7 +468,7 @@ export function ChatContent() {
       const response = await fetch("/api/chat/actions", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ actions }),
+        body: JSON.stringify({ actions: orderedActions }),
       })
       let payload: unknown = null
       try {
@@ -393,7 +492,7 @@ export function ChatContent() {
         "message" in payload &&
         typeof payload.message === "string"
           ? payload.message
-          : `${actions.length} perubahan berhasil diterapkan.`
+          : `${orderedActions.length} perubahan berhasil diterapkan.`
       setProposals((previous) => {
         const next = { ...previous }
         delete next[messageId]
@@ -421,10 +520,13 @@ export function ChatContent() {
         ...previous,
         [messageId]: { ...previous[messageId], applying: false },
       }))
+    } finally {
+      applyingRef.current.delete(messageId)
     }
   }, [addMessage, proposals])
 
   function handleCancel(messageId: string) {
+    applyingRef.current.delete(messageId)
     setProposals((previous) => {
       const next = { ...previous }
       delete next[messageId]
@@ -495,7 +597,10 @@ export function ChatContent() {
                 )
               }
 
-              const items = proposal ? proposal.actions.map((action) => ({ action, view: describeAction(action) })) : []
+              const items: ProposalItem[] = proposal
+                ? proposal.actions.map((action) => ({ action, view: describeAction(action) }))
+                : []
+              const groups = groupProposalItems(items)
 
               return (
                 <div key={message.id} className="animate-fade-in flex items-start gap-2">
@@ -511,7 +616,10 @@ export function ChatContent() {
                     </div>
 
                     {proposal && items.length > 0 ? (
-                      <div className="animate-pop rounded-2xl border border-primary/30 bg-primary/5 p-3 shadow-card sm:max-w-lg">
+                      <div
+                        data-proposal-id={message.id}
+                        className="animate-pop scroll-mb-4 rounded-2xl border border-primary/30 bg-primary/5 p-3 shadow-card sm:max-w-lg"
+                      >
                         <div className="flex items-start gap-2">
                           <span className="flex size-8 shrink-0 items-center justify-center rounded-xl bg-primary/12 text-primary">
                             <Sparkles className="size-4" />
@@ -524,35 +632,47 @@ export function ChatContent() {
                           </div>
                         </div>
 
-                        <ul className="mt-3 space-y-2">
-                          {items.map((item, index) => (
-                            <li
-                              key={`${message.id}-${index}`}
-                              className="flex items-start gap-2.5 rounded-xl border border-border bg-card p-2.5"
-                            >
-                              <span
-                                className={cn(
-                                  "mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-lg",
-                                  item.view.kind === "delete"
-                                    ? "bg-destructive/12 text-destructive"
-                                    : item.view.kind === "update"
-                                      ? "bg-info/12 text-info"
-                                      : "bg-primary/12 text-primary",
-                                )}
-                              >
-                                <ActionIcon kind={item.view.kind} />
-                              </span>
-                              <div className="min-w-0 flex-1">
-                                <p className="text-xs font-bold uppercase tracking-wide text-muted-foreground">
-                                  {item.view.title}
-                                </p>
-                                <p className="mt-0.5 break-words text-sm text-foreground">{item.view.detail}</p>
-                              </div>
-                            </li>
+                        <div className="scrollbar-thin mt-3 max-h-60 space-y-3 overflow-y-auto overscroll-contain pr-1">
+                          {groups.map((group) => (
+                            <section key={group.key} aria-label={`Usulan ${group.label}`}>
+                              <p className="mb-1.5 flex items-center gap-1.5 text-2xs font-bold uppercase tracking-wide text-muted-foreground">
+                                {group.label}
+                                <span className="rounded-full bg-muted px-1.5 py-0.5 text-[10px] font-semibold text-muted-foreground">
+                                  {group.items.length}
+                                </span>
+                              </p>
+                              <ul className="space-y-2">
+                                {group.items.map((item, index) => (
+                                  <li
+                                    key={`${message.id}-${group.key}-${index}`}
+                                    className="flex items-start gap-2.5 rounded-xl border border-border bg-card p-2.5"
+                                  >
+                                    <span
+                                      className={cn(
+                                        "mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-lg",
+                                        item.view.kind === "delete"
+                                          ? "bg-destructive/12 text-destructive"
+                                          : item.view.kind === "update"
+                                            ? "bg-info/12 text-info"
+                                            : "bg-primary/12 text-primary",
+                                      )}
+                                    >
+                                      <ActionIcon kind={item.view.kind} />
+                                    </span>
+                                    <div className="min-w-0 flex-1">
+                                      <p className="text-xs font-bold uppercase tracking-wide text-muted-foreground">
+                                        {item.view.title}
+                                      </p>
+                                      <p className="mt-0.5 break-words text-sm text-foreground">{item.view.detail}</p>
+                                    </div>
+                                  </li>
+                                ))}
+                              </ul>
+                            </section>
                           ))}
-                        </ul>
+                        </div>
 
-                        <div className="mt-3 flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
+                        <div className="mt-3 flex flex-col-reverse gap-2 border-t border-border/60 pt-3 sm:flex-row sm:justify-end">
                           <Button
                             type="button"
                             variant="outline"
@@ -670,7 +790,7 @@ export function ChatContent() {
             placeholder="Tulis pesan untuk Asisten AI..."
             rows={1}
             maxLength={MAX_MESSAGE_LENGTH}
-            className="max-h-32 min-h-11 flex-1 resize-none rounded-2xl py-2.5"
+            className="max-h-32 min-h-11 flex-1 resize-none rounded-2xl py-2.5 focus-visible:border-primary/40 focus-visible:ring-2 focus-visible:ring-primary/25"
             disabled={historyLoading}
           />
           <Button
@@ -683,9 +803,11 @@ export function ChatContent() {
             {sending ? <Loader2 className="size-5 animate-spin" /> : <Send className="size-5" />}
           </Button>
         </form>
-        <p className="mt-1.5 px-1 text-2xs leading-relaxed text-muted-foreground">
-          Asisten AI bisa keliru. Periksa usulan sebelum menerapkan, dan jangan pernah mengirim credential atau API
-          key.
+        <p
+          className="mt-1.5 truncate px-1 text-2xs leading-relaxed text-muted-foreground"
+          title="Asisten AI bisa keliru. Periksa usulan sebelum menerapkan, dan jangan pernah mengirim credential atau API key."
+        >
+          AI bisa keliru. Periksa usulan sebelum menerapkan.
         </p>
       </div>
     </div>

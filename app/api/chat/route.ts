@@ -2,14 +2,23 @@ import {
   getAuthenticatedUserId,
   getUserCollection,
 } from "@/lib/user-data-api"
-import type { ChatAction } from "@/lib/chat-actions"
 import {
   callGemini,
   DEFAULT_GEMINI_FALLBACK_MODEL,
   DEFAULT_GEMINI_MODEL,
   resolveGeminiModelName,
+  type GeminiContent,
   type GeminiFailure,
 } from "@/lib/chat-ai"
+import {
+  isScheduleRecapRequest,
+  looksLikeActionPromise,
+  parseAssistantContent,
+  type ActionContexts,
+  type ActionParseDiagnostics,
+  type ParsedAssistantContent,
+} from "@/lib/chat-action-parser"
+import { buildScheduleRecap } from "@/lib/chat-recap"
 import {
   buildGeminiContents,
   buildSystemInstruction,
@@ -30,8 +39,15 @@ const contextLimit = 30
 const notesContextLimit = 12
 const noteContentLimit = 4_000
 const historyContentLimit = 1_500
-const maxOutputTokens = 1024
+// 20 actions (1 project + up to 12 staged tasks) need more room than 1024 tokens.
+const maxOutputTokens = 2_048
+const correctionBudgetMs = 60_000
+const functionBudgetMs = 85_000
 const slowResponseMessage = "Asisten sedang lambat, coba lagi."
+const actionFallbackMessage =
+  "Saya belum berhasil menyiapkan perubahannya, coba ulangi atau perjelas permintaannya"
+const correctionInstruction =
+  'Jawaban sebelumnya menjanjikan perubahan tetapi tidak menyertakan aksi yang valid. Ulangi sekarang. Balas HANYA JSON valid dengan "reply" singkat dan "actions" yang benar-benar diminta. Jika ini permintaan jadwal project, sertakan 1 create_project dan 6-12 create_task bertahap dengan nama project PERSIS sama. Jangan mengajak konfirmasi jika actions kosong.'
 
 const sensitiveMessagePatterns = [
   /\b(?:CLERK_SECRET_KEY|GEMINI_API_KEY|GOOGLE_API_KEY|GOOGLE_GENERATIVE_AI_API_KEY|FIREBASE_ADMIN_PRIVATE_KEY|NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY)\s*=/i,
@@ -41,233 +57,39 @@ const sensitiveMessagePatterns = [
   /-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----/,
 ]
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value)
-}
-
 function isPriority(value: unknown): value is "High" | "Medium" | "Low" {
   return value === "High" || value === "Medium" || value === "Low"
 }
 
-function parseActions(
-  value: unknown,
-  tasks: TaskContext[],
-  projects: ProjectContext[],
-  events: EventContext[],
-  notes: NoteContext[],
-): ChatAction[] {
-  if (!Array.isArray(value)) return []
-
-  const taskById = new Map(tasks.map((item) => [item.id, item]))
-  const projectById = new Map(projects.map((item) => [item.id, item]))
-  const eventById = new Map(events.map((item) => [item.id, item]))
-  const noteById = new Map(notes.map((item) => [item.id, item]))
-  const parsed: ChatAction[] = []
-
-  for (const candidate of value.slice(0, 8)) {
-    if (!isRecord(candidate)) continue
-
-    if (
-      candidate.type === "create_task" &&
-      typeof candidate.title === "string" &&
-      candidate.title.trim().length > 0 &&
-      candidate.title.length <= 200 &&
-      (candidate.project === undefined || (typeof candidate.project === "string" && candidate.project.length <= 200)) &&
-      (candidate.priority === undefined || isPriority(candidate.priority)) &&
-      (candidate.dueDate === undefined || (typeof candidate.dueDate === "string" && candidate.dueDate.length <= 20)) &&
-      (candidate.tags === undefined ||
-        (Array.isArray(candidate.tags) &&
-          candidate.tags.length <= 10 &&
-          candidate.tags.every((tag) => typeof tag === "string" && tag.length <= 40)))
-    ) {
-      parsed.push({
-        type: "create_task",
-        title: candidate.title.trim(),
-        project: typeof candidate.project === "string" ? candidate.project.trim() : "",
-        priority: isPriority(candidate.priority) ? candidate.priority : "Medium",
-        dueDate: typeof candidate.dueDate === "string" ? candidate.dueDate : "",
-        tags: Array.isArray(candidate.tags) ? candidate.tags : [],
-      })
-      continue
-    }
-
-    if (candidate.type === "update_task" && typeof candidate.taskId === "string" && isRecord(candidate.updates)) {
-      const task = taskById.get(candidate.taskId)
-      const updates = candidate.updates
-      const cleanUpdates: Extract<ChatAction, { type: "update_task" }>["updates"] = {}
-      if (typeof updates.title === "string" && updates.title.trim() && updates.title.length <= 200) {
-        cleanUpdates.title = updates.title.trim()
-      }
-      if (typeof updates.project === "string" && updates.project.length <= 200) {
-        cleanUpdates.project = updates.project.trim()
-      }
-      if (isPriority(updates.priority)) cleanUpdates.priority = updates.priority
-      if (typeof updates.dueDate === "string" && updates.dueDate.length <= 20) {
-        cleanUpdates.dueDate = updates.dueDate
-      }
-      if (
-        Array.isArray(updates.tags) &&
-        updates.tags.length <= 10 &&
-        updates.tags.every((tag) => typeof tag === "string" && tag.length <= 40)
-      ) {
-        cleanUpdates.tags = updates.tags
-      }
-      if (typeof updates.completed === "boolean") cleanUpdates.completed = updates.completed
-
-      if (task && Object.keys(cleanUpdates).length > 0) {
-        parsed.push({
-          type: "update_task",
-          taskId: task.id,
-          taskTitle: task.title,
-          updates: cleanUpdates,
-        })
-      }
-      continue
-    }
-
-    if (candidate.type === "delete_task" && typeof candidate.taskId === "string") {
-      const task = taskById.get(candidate.taskId)
-      if (task) parsed.push({ type: "delete_task", taskId: task.id, taskTitle: task.title })
-      continue
-    }
-
-    if (
-      candidate.type === "create_project" &&
-      typeof candidate.name === "string" &&
-      candidate.name.trim() &&
-      candidate.name.length <= 200 &&
-      (candidate.dueDate === undefined || (typeof candidate.dueDate === "string" && candidate.dueDate.length <= 20))
-    ) {
-      parsed.push({
-        type: "create_project",
-        name: candidate.name.trim(),
-        dueDate: typeof candidate.dueDate === "string" ? candidate.dueDate : "",
-      })
-      continue
-    }
-
-    if (candidate.type === "update_project" && typeof candidate.projectId === "string" && isRecord(candidate.updates)) {
-      const project = projectById.get(candidate.projectId)
-      const updates: Extract<ChatAction, { type: "update_project" }>["updates"] = {}
-      if (typeof candidate.updates.name === "string" && candidate.updates.name.trim() && candidate.updates.name.length <= 200) {
-        updates.name = candidate.updates.name.trim()
-      }
-      if (typeof candidate.updates.dueDate === "string" && candidate.updates.dueDate.length <= 20) {
-        updates.dueDate = candidate.updates.dueDate
-      }
-      if (project && Object.keys(updates).length) {
-        parsed.push({ type: "update_project", projectId: project.id, projectName: project.name, updates })
-      }
-      continue
-    }
-
-    if (candidate.type === "delete_project" && typeof candidate.projectId === "string") {
-      const project = projectById.get(candidate.projectId)
-      if (project) {
-        parsed.push({ type: "delete_project", projectId: project.id, projectName: project.name })
-      }
-      continue
-    }
-
-    if (
-      candidate.type === "create_event" &&
-      typeof candidate.title === "string" &&
-      candidate.title.trim() &&
-      candidate.title.length <= 200 &&
-      typeof candidate.date === "string" &&
-      /^\d{4}-\d{2}-\d{2}$/.test(candidate.date) &&
-      (candidate.time === undefined || (typeof candidate.time === "string" && candidate.time.length <= 10))
-    ) {
-      parsed.push({
-        type: "create_event",
-        title: candidate.title.trim(),
-        date: candidate.date,
-        time: typeof candidate.time === "string" ? candidate.time : "",
-      })
-      continue
-    }
-
-    if (candidate.type === "update_event" && typeof candidate.eventId === "string" && isRecord(candidate.updates)) {
-      const event = eventById.get(candidate.eventId)
-      const updates: Extract<ChatAction, { type: "update_event" }>["updates"] = {}
-      if (typeof candidate.updates.title === "string" && candidate.updates.title.trim() && candidate.updates.title.length <= 200) {
-        updates.title = candidate.updates.title.trim()
-      }
-      if (typeof candidate.updates.date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(candidate.updates.date)) {
-        updates.date = candidate.updates.date
-      }
-      if (typeof candidate.updates.time === "string" && candidate.updates.time.length <= 10) {
-        updates.time = candidate.updates.time
-      }
-      if (event && Object.keys(updates).length) {
-        parsed.push({ type: "update_event", eventId: event.id, eventTitle: event.title, updates })
-      }
-      continue
-    }
-
-    if (candidate.type === "delete_event" && typeof candidate.eventId === "string") {
-      const event = eventById.get(candidate.eventId)
-      if (event) parsed.push({ type: "delete_event", eventId: event.id, eventTitle: event.title })
-      continue
-    }
-
-    if (
-      candidate.type === "create_note" &&
-      typeof candidate.title === "string" &&
-      candidate.title.trim().length > 0 &&
-      candidate.title.length <= 200 &&
-      typeof candidate.content === "string" &&
-      candidate.content.length <= 10_000
-    ) {
-      parsed.push({
-        type: "create_note",
-        title: candidate.title.trim(),
-        content: candidate.content.trim(),
-      })
-      continue
-    }
-
-    if (candidate.type === "update_note" && typeof candidate.noteId === "string" && isRecord(candidate.updates)) {
-      const note = noteById.get(candidate.noteId)
-      const updates: Extract<ChatAction, { type: "update_note" }>["updates"] = {}
-      if (typeof candidate.updates.title === "string" && candidate.updates.title.trim() && candidate.updates.title.length <= 200) {
-        updates.title = candidate.updates.title.trim()
-      }
-      if (typeof candidate.updates.content === "string" && candidate.updates.content.length <= 10_000) {
-        updates.content = candidate.updates.content
-      }
-      if (note && Object.keys(updates).length) {
-        parsed.push({ type: "update_note", noteId: note.id, noteTitle: note.title, updates })
-      }
-      continue
-    }
-
-    if (candidate.type === "delete_note" && typeof candidate.noteId === "string") {
-      const note = noteById.get(candidate.noteId)
-      if (note) parsed.push({ type: "delete_note", noteId: note.id, noteTitle: note.title })
-    }
-  }
-
-  return parsed
+function formatCounts(counts: Record<string, number>) {
+  const entries = Object.entries(counts).filter(([, count]) => count > 0)
+  return entries.length ? entries.map(([key, count]) => `${key}=${count}`).join(",") : "-"
 }
 
-function parseAssistantResponse(
-  content: string,
-  tasks: TaskContext[],
-  projects: ProjectContext[],
-  events: EventContext[],
-  notes: NoteContext[],
+function logParsedActions(
+  label: string,
+  parsed: ParsedAssistantContent,
+  finishReason: string | null,
+  model: string,
 ) {
-  const json = content.trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "")
-  try {
-    const result: unknown = JSON.parse(json)
-    if (isRecord(result) && typeof result.reply === "string" && result.reply.trim()) {
-      return { reply: result.reply.trim(), actions: parseActions(result.actions, tasks, projects, events, notes) }
-    }
-  } catch {
-    // Fall back to the model's plain-text response when it does not follow the requested JSON format.
+  const diagnostics: ActionParseDiagnostics = parsed.diagnostics
+  console.info(
+    `[chat] parse ${label} model=${model} finishReason=${finishReason ?? "-"} jsonValid=${parsed.jsonValid} jsonTruncated=${parsed.jsonTruncated} hadActionsField=${parsed.hadActionsField} rawActions=${diagnostics.returned} validActions=${diagnostics.valid} rejectedActions=${diagnostics.rejected} reasons=${formatCounts(diagnostics.reasons)} warnings=${formatCounts(diagnostics.warnings)} replyChars=${parsed.reply.length}`,
+  )
+}
+
+function appendCorrection(contents: GeminiContent[], correction: string): GeminiContent[] {
+  const copy = contents.map((content) => ({
+    role: content.role,
+    parts: content.parts.map((part) => ({ ...part })),
+  }))
+  const last = copy[copy.length - 1]
+  if (last && last.role === "user") {
+    last.parts[0].text = `${last.parts[0].text}\n\n${correction}`
+  } else {
+    copy.push({ role: "user", parts: [{ text: correction }] })
   }
-  return { reply: content.trim(), actions: [] as ChatAction[] }
+  return copy
 }
 
 function geminiFailureResponse(failure: GeminiFailure) {
@@ -438,12 +260,27 @@ export async function POST(request: Request) {
       `[chat] context loaded in ${contextLoadedAt - requestStartedAt}ms (history=${compactHistory.length}, tasks=${tasks.length}, projects=${projects.length}, events=${events.length}, notes=${notes.length}, primaryModel=${primaryModel}, fallbackModel=${fallbackModel})`,
     )
 
+    const noStore = { "Cache-Control": "private, no-store" }
+    const contexts: ActionContexts = { tasks, projects, events, notes }
+
+    // A schedule recap must cover overdue, today, next 7 days, and undated items.
+    // Building it deterministically avoids the model only listing today's agenda.
+    if (isScheduleRecapRequest(trimmedMessage)) {
+      const recap = buildScheduleRecap(tasks, projects, events)
+      console.info(`[chat] deterministic schedule recap chars=${recap.length}`)
+      return Response.json({ reply: recap, actions: [] }, { headers: noStore })
+    }
+
+    const isFirstMessage = compactHistory.length === 0
+    const systemInstruction = buildSystemInstruction(tasks, projects, events, notes, isFirstMessage)
+    const baseContents = buildGeminiContents(compactHistory, trimmedMessage)
+
     const geminiResult = await callGemini({
       apiKey,
       primaryModel,
       fallbackModel,
-      systemInstruction: buildSystemInstruction(tasks, projects, events, notes),
-      contents: buildGeminiContents(compactHistory, trimmedMessage),
+      systemInstruction,
+      contents: baseContents,
       maxOutputTokens,
     })
     if (!geminiResult.ok) {
@@ -451,7 +288,6 @@ export async function POST(request: Request) {
     }
 
     const { content, finishReason, promptBlockReason } = geminiResult
-    const noStore = { "Cache-Control": "private, no-store" }
 
     if (promptBlockReason || (finishReason && BLOCKED_FINISH_REASONS.has(finishReason))) {
       console.error(
@@ -478,8 +314,63 @@ export async function POST(request: Request) {
       )
     }
 
-    const assistantResponse = parseAssistantResponse(content, tasks, projects, events, notes)
-    return Response.json(assistantResponse, { headers: noStore })
+    let parsed = parseAssistantContent(content, finishReason, contexts)
+    logParsedActions("primary", parsed, finishReason, geminiResult.model)
+
+    let correctionUsed = false
+    const shouldCorrect =
+      parsed.actions.length === 0 &&
+      (looksLikeActionPromise(parsed.reply) || parsed.jsonTruncated)
+    if (shouldCorrect) {
+      const remainingBudget = functionBudgetMs - (Date.now() - requestStartedAt)
+      if (remainingBudget > 12_000) {
+        correctionUsed = true
+        console.warn(
+          `[chat] no valid actions but reply promised a change (jsonTruncated=${parsed.jsonTruncated}); requesting one correction (remainingBudgetMs=${remainingBudget})`,
+        )
+        const correctionResult = await callGemini({
+          apiKey,
+          primaryModel,
+          fallbackModel,
+          systemInstruction,
+          contents: appendCorrection(baseContents, correctionInstruction),
+          maxOutputTokens,
+          maxTotalMs: Math.min(correctionBudgetMs, remainingBudget),
+        })
+        if (correctionResult.ok) {
+          const corrected = parseAssistantContent(
+            correctionResult.content,
+            correctionResult.finishReason,
+            contexts,
+          )
+          logParsedActions("correction", corrected, correctionResult.finishReason, correctionResult.model)
+          if (corrected.actions.length > 0) {
+            parsed = corrected
+          } else if (!parsed.reply.trim()) {
+            parsed = corrected
+          }
+        } else {
+          console.warn(`[chat] correction request failed kind=${correctionResult.kind} attempts=${correctionResult.attempts}`)
+        }
+      }
+    }
+
+    let reply = parsed.reply.trim()
+    if (parsed.actions.length === 0 && looksLikeActionPromise(reply)) {
+      reply = actionFallbackMessage
+    }
+    if (!reply) {
+      reply =
+        parsed.actions.length > 0
+          ? "Perubahan sudah disiapkan. Tinjau usulannya lalu terapkan."
+          : "Maaf, saya belum bisa menyusun jawaban. Coba ulangi pertanyaannya."
+    }
+
+    console.info(
+      `[chat] actions final raw=${parsed.diagnostics.returned} valid=${parsed.diagnostics.valid} rejected=${parsed.diagnostics.rejected} reasons=${formatCounts(parsed.diagnostics.reasons)} warnings=${formatCounts(parsed.diagnostics.warnings)} finishReason=${finishReason ?? "-"} jsonTruncated=${parsed.jsonTruncated} correction=${correctionUsed} totalDurationMs=${Date.now() - requestStartedAt}`,
+    )
+
+    return Response.json({ reply, actions: parsed.actions }, { headers: noStore })
   } catch (error) {
     if (error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError")) {
       console.error(`Request timed out after ${Date.now() - requestStartedAt}ms.`)

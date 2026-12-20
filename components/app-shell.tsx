@@ -17,7 +17,6 @@ import {
   Menu,
   PanelLeftClose,
   PanelLeftOpen,
-  Plus,
   Search,
   Settings,
   StickyNote,
@@ -25,7 +24,7 @@ import {
 } from "lucide-react"
 import { CommandPalette } from "@/components/command-palette"
 import { DailyReminderBell } from "@/components/daily-reminder-bell"
-import { QuickAddDialog, QuickAddFab } from "@/components/quick-add"
+import { QuickAddFab } from "@/components/quick-add"
 import { Toaster } from "@/components/ui/sonner"
 import { Button } from "@/components/ui/button"
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet"
@@ -49,12 +48,22 @@ const secondaryNav: NavItem[] = [
 ]
 
 const bottomNav: NavItem[] = [
-  { href: "/dashboard", label: "Dashboard", shortLabel: "Dashboard", icon: LayoutDashboard },
+  { href: "/dashboard", label: "Dashboard", icon: LayoutDashboard },
   { href: "/tasks", label: "Tugas", icon: CheckSquare },
   { href: "/calendar", label: "Kalender", icon: CalendarDays },
   { href: "/notes", label: "Catatan", icon: StickyNote },
-  { href: "/chatbot", label: "Asisten AI", shortLabel: "Asisten AI", icon: Bot },
+  { href: "/chatbot", label: "Asisten AI", icon: Bot },
 ]
+
+const addActions: Record<string, { href: string; label: string }> = {
+  "/": { href: "/tasks?new=1", label: "Tambah tugas" },
+  "/dashboard": { href: "/tasks?new=1", label: "Tambah tugas" },
+  "/tasks": { href: "/tasks?new=1", label: "Tambah tugas" },
+  "/calendar": { href: "/calendar?new=1", label: "Tambah acara" },
+  "/notes": { href: "/notes?new=1", label: "Tambah catatan" },
+  "/project": { href: "/project?new=1", label: "Tambah project" },
+  "/analytics": { href: "/tasks?new=1", label: "Tambah tugas" },
+}
 
 const pageMeta: Record<string, { title: string; description: string }> = {
   "/dashboard": { title: "Dashboard", description: "Ringkasan tugas, acara, dan progresmu hari ini." },
@@ -321,7 +330,6 @@ export function AppShell({ children }: { children: ReactNode }) {
   const meta = pageMeta[pathname] ?? { title: "Noteaa", description: "Catatan, tugas, dan asisten AI." }
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
   const [moreOpen, setMoreOpen] = useState(false)
-  const [quickOpen, setQuickOpen] = useState(false)
   const [searchOpen, setSearchOpen] = useState(false)
 
   useEffect(() => {
@@ -347,6 +355,7 @@ export function AppShell({ children }: { children: ReactNode }) {
   const moreActive =
     moreOpen || ["/project", "/analytics", "/settings", "/help", "/logout"].some((href) => isActivePath(pathname, href))
   const isChat = pathname === "/chatbot"
+  const addAction = addActions[pathname]
 
   return (
     <div className={cn("bg-background", isChat ? "h-dvh overflow-hidden" : "min-h-dvh")}>
@@ -372,7 +381,7 @@ export function AppShell({ children }: { children: ReactNode }) {
               <h1 className="truncate text-lg font-bold leading-tight text-foreground sm:text-xl">
                 {meta.title}
               </h1>
-              <p className="truncate text-[11px] text-muted-foreground sm:text-sm">{meta.description}</p>
+              <p className="line-clamp-2 text-[11px] leading-snug text-muted-foreground sm:text-sm">{meta.description}</p>
             </div>
 
             <div className="flex shrink-0 items-center gap-1 sm:gap-1.5">
@@ -398,25 +407,6 @@ export function AppShell({ children }: { children: ReactNode }) {
                 </kbd>
               </button>
 
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon"
-                aria-label="Tambah cepat"
-                onClick={() => setQuickOpen(true)}
-                className="rounded-xl sm:hidden"
-              >
-                <Plus className="size-5" />
-              </Button>
-              <Button
-                type="button"
-                onClick={() => setQuickOpen(true)}
-                className="hidden rounded-xl sm:inline-flex"
-              >
-                <Plus className="size-4" />
-                Tambah
-              </Button>
-
               <DailyReminderBell />
 
               <div className="hidden sm:flex lg:hidden">
@@ -432,7 +422,7 @@ export function AppShell({ children }: { children: ReactNode }) {
             "mx-auto w-full max-w-6xl flex-1",
             isChat
               ? "flex min-h-0 flex-col px-0 pb-[calc(4rem+env(safe-area-inset-bottom))] pt-0 lg:px-8 lg:pb-4 lg:pt-4"
-              : "px-4 pb-28 pt-4 sm:px-6 sm:pt-6 lg:px-8 lg:pb-12",
+              : "px-4 pb-36 pt-4 sm:px-6 sm:pt-6 lg:px-8 lg:pb-24 lg:pt-8",
           )}
         >
           {children}
@@ -443,7 +433,7 @@ export function AppShell({ children }: { children: ReactNode }) {
         aria-label="Navigasi utama"
         className="bottom-nav-safe fixed inset-x-0 bottom-0 z-40 border-t border-border/80 bg-card/95 backdrop-blur-md lg:hidden"
       >
-        <div className="mx-auto grid h-16 max-w-xl grid-cols-6">
+        <div className="mx-auto grid h-16 max-w-xl grid-cols-6 px-1">
           {bottomNav.map((item) => {
             const active = isActivePath(pathname, item.href)
             return (
@@ -452,7 +442,7 @@ export function AppShell({ children }: { children: ReactNode }) {
                 href={item.href}
                 aria-current={active ? "page" : undefined}
                 className={cn(
-                  "relative flex h-16 flex-col items-center justify-center gap-1 px-0.5 text-[10px] font-medium leading-none transition-colors focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+                  "relative flex h-16 min-w-0 flex-col items-center justify-center gap-1 px-1 text-[9px] font-medium leading-none transition-colors focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring min-[380px]:text-[10px]",
                   active ? "text-primary" : "text-muted-foreground hover:text-foreground",
                 )}
               >
@@ -467,8 +457,8 @@ export function AppShell({ children }: { children: ReactNode }) {
                 >
                   <item.icon className="size-5" />
                 </span>
-                <span className="max-w-full truncate">
-                  {item.shortLabel ?? item.label}
+                <span className="w-full whitespace-nowrap text-center">
+                  {item.label}
                 </span>
               </Link>
             )
@@ -479,7 +469,7 @@ export function AppShell({ children }: { children: ReactNode }) {
             aria-expanded={moreOpen}
             aria-haspopup="dialog"
             className={cn(
-              "relative flex h-16 flex-col items-center justify-center gap-1 px-0.5 text-[10px] font-medium leading-none transition-colors focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+              "relative flex h-16 min-w-0 flex-col items-center justify-center gap-1 px-1 text-[9px] font-medium leading-none transition-colors focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring min-[380px]:text-[10px]",
               moreActive ? "text-primary" : "text-muted-foreground hover:text-foreground",
             )}
           >
@@ -494,14 +484,13 @@ export function AppShell({ children }: { children: ReactNode }) {
             >
               <Menu className="size-5" />
             </span>
-            <span className="max-w-full truncate">Lainnya</span>
+            <span className="w-full whitespace-nowrap text-center">Lainnya</span>
           </button>
         </div>
       </nav>
 
-      {pathname !== "/chatbot" ? <QuickAddFab onClick={() => setQuickOpen(true)} /> : null}
+      {addAction && !isChat ? <QuickAddFab href={addAction.href} label={addAction.label} /> : null}
 
-      <QuickAddDialog open={quickOpen} onOpenChange={setQuickOpen} />
       <MoreSheet open={moreOpen} onOpenChange={setMoreOpen} />
       <CommandPalette open={searchOpen} onOpenChange={setSearchOpen} />
       <Toaster position="top-center" />

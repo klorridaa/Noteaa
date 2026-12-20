@@ -15,7 +15,7 @@ const faqs = [
     value: "quick-add",
     question: "Bagaimana cara menambah tugas, catatan, atau acara dengan cepat?",
     answer:
-      "Di HP, tombol + di kanan atas atau tombol tambah melayang di kanan bawah membuka menu Tambah cepat. Di desktop, gunakan tombol Tambah di header. Kamu juga bisa membuka halaman Tugas, Catatan, atau Kalender lalu menekan tombol tambah di halaman tersebut.",
+      "Setiap halaman punya satu tombol tambah melayang di kanan bawah yang sesuai konteks halaman: Tambah tugas di Tugas/Dashboard, Tambah acara di Kalender, Tambah catatan di Catatan, dan Tambah project di Project. Tombol itu langsung membuka formulir tambah yang sesuai.",
   },
   {
     value: "edit-delete",
@@ -75,8 +75,8 @@ const shortcuts = [
   },
   {
     icon: Plus,
-    title: "Tambah cepat",
-    description: "Gunakan tombol Tambah cepat untuk membuat tugas, catatan, atau acara dari halaman mana pun.",
+    title: "Tambah data",
+    description: "Gunakan tombol tambah melayang di kanan bawah untuk membuat data sesuai halaman yang sedang dibuka.",
   },
   {
     icon: Bot,

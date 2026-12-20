@@ -1,7 +1,6 @@
 "use client"
 
 import { useMemo } from "react"
-import Link from "next/link"
 import {
   Bar,
   BarChart,
@@ -14,9 +13,8 @@ import {
   XAxis,
   YAxis,
 } from "recharts"
-import { BarChart3, PieChart as PieChartIcon, Plus } from "lucide-react"
+import { BarChart3, PieChart as PieChartIcon } from "lucide-react"
 import { EmptyState, ErrorState, PageSkeleton } from "@/components/shared/states"
-import { Button } from "@/components/ui/button"
 import { useTodayKey } from "@/hooks/use-today"
 import { useUserCollection } from "@/hooks/use-user-collection"
 import {
@@ -111,12 +109,6 @@ export function AnalyticsContent() {
         <p className="text-sm text-muted-foreground">
           Ringkasan visual dari {tasks.length} tugas dan {derived.projectData.length} project teratas.
         </p>
-        <Button asChild variant="outline" className="rounded-xl sm:w-auto">
-          <Link href="/tasks?new=1">
-            <Plus className="size-4" />
-            Tambah tugas
-          </Link>
-        </Button>
       </div>
 
       {error ? <ErrorState message={error} onRetry={refresh} /> : null}
@@ -126,14 +118,6 @@ export function AnalyticsContent() {
           icon={BarChart3}
           title="Belum ada data untuk dianalisis"
           description="Tambahkan tugas pertamamu, lalu grafik aktivitas, prioritas, dan project akan muncul di sini."
-          action={
-            <Button asChild className="rounded-xl">
-              <Link href="/tasks?new=1">
-                <Plus className="size-4" />
-                Tambah tugas
-              </Link>
-            </Button>
-          }
         />
       ) : (
         <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">

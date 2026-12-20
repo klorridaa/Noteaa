@@ -10,9 +10,7 @@ import {
   CheckSquare,
   ChevronRight,
   Clock,
-  FolderKanban,
   Loader2,
-  Plus,
   TrendingUp,
 } from "lucide-react"
 import { toast } from "sonner"
@@ -255,14 +253,6 @@ export function DashboardPage() {
               title="Tidak ada tugas mendesak"
               description="Tugas yang jatuh tempo hari ini atau terlambat akan muncul di sini."
               className="border-0 bg-background/40 py-8"
-              action={
-                <Button asChild variant="outline" size="sm" className="rounded-xl">
-                  <Link href="/tasks?new=1">
-                    <Plus className="size-4" />
-                    Tambah tugas
-                  </Link>
-                </Button>
-              }
             />
           ) : (
             <ul className="space-y-2">
@@ -332,12 +322,6 @@ export function DashboardPage() {
               <div className="flex flex-col items-start gap-2 rounded-xl border border-dashed border-border bg-background/40 p-4">
                 <p className="text-sm font-medium text-foreground">Belum ada acara mendatang</p>
                 <p className="text-xs text-muted-foreground">Jadwalkan acara agar tidak terlewat.</p>
-                <Button asChild variant="outline" size="sm" className="rounded-xl">
-                  <Link href="/calendar?new=1">
-                    <Plus className="size-4" />
-                    Tambah acara
-                  </Link>
-                </Button>
               </div>
             ) : (
               <ul className="space-y-2">
@@ -384,12 +368,6 @@ export function DashboardPage() {
               <div className="flex flex-col items-start gap-2 rounded-xl border border-dashed border-border bg-background/40 p-4">
                 <p className="text-sm font-medium text-foreground">Belum ada project</p>
                 <p className="text-xs text-muted-foreground">Buat project untuk memantau progres tugas besar.</p>
-                <Button asChild variant="outline" size="sm" className="rounded-xl">
-                  <Link href="/project?new=1">
-                    <FolderKanban className="size-4" />
-                    Tambah project
-                  </Link>
-                </Button>
               </div>
             ) : (
               <ul className="space-y-3">

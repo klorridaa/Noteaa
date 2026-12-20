@@ -1,18 +1,16 @@
 "use client"
 
 import { useEffect, useMemo, useRef, useState } from "react"
-import { useSearchParams } from "next/navigation"
+import { usePathname, useRouter, useSearchParams } from "next/navigation"
 import {
   AlertCircle,
   CalendarDays,
-  CalendarPlus,
   CheckSquare,
   ChevronLeft,
   ChevronRight,
   Clock,
   Loader2,
   Pencil,
-  Plus,
   Trash2,
 } from "lucide-react"
 import { toast } from "sonner"
@@ -153,6 +151,8 @@ function EventForm({
 
 export function CalendarContent() {
   const searchParams = useSearchParams()
+  const pathname = usePathname()
+  const router = useRouter()
   const today = useTodayKey()
   const {
     items: events,
@@ -209,13 +209,16 @@ export function CalendarContent() {
       setEditing(null)
       setFormDate(base)
       setFormOpen(true)
-      handledQueryRef.current = queryKey
+      handledQueryRef.current = null
+      const next = new URLSearchParams(queryKey)
+      next.delete("new")
+      router.replace(next.toString() ? `${pathname}?${next.toString()}` : pathname, { scroll: false })
     }
     if (highlight) {
       setHighlightId(highlight)
       handledQueryRef.current = queryKey
     }
-  }, [searchParams, selectedDate, today])
+  }, [pathname, router, searchParams, selectedDate, today])
 
   // When an event is highlighted, jump to its date once the events are loaded.
   useEffect(() => {
@@ -257,12 +260,6 @@ export function CalendarContent() {
   const grid = useMemo(() => (monthKey ? getMonthGrid(monthKey) : []), [monthKey])
   const selectedEvents = selectedDate ? (eventsByDate.get(selectedDate) ?? []) : []
   const selectedTasks = selectedDate ? (tasksByDate.get(selectedDate) ?? []) : []
-
-  function openCreate(date?: string) {
-    setEditing(null)
-    setFormDate(date && isValidDateKey(date) ? date : (selectedDate ?? todayKey()))
-    setFormOpen(true)
-  }
 
   function openEdit(event: EventRecord) {
     setEditing(event)
@@ -370,10 +367,6 @@ export function CalendarContent() {
           <Button type="button" variant="outline" onClick={goToday} className="rounded-xl" disabled={!today}>
             Hari ini
           </Button>
-          <Button type="button" onClick={() => openCreate()} className="rounded-xl">
-            <CalendarPlus className="size-4" />
-            Tambah acara
-          </Button>
         </div>
       </div>
 
@@ -473,16 +466,6 @@ export function CalendarContent() {
                 <h2 className="text-base font-bold text-foreground">{formatDateId(selectedDate, "long")}</h2>
                 <p className="text-xs text-muted-foreground">Agenda acara</p>
               </div>
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={() => openCreate(selectedDate)}
-                className="rounded-xl"
-              >
-                <Plus className="size-4" />
-                Acara
-              </Button>
             </div>
 
             {selectedEvents.length === 0 ? (
@@ -602,12 +585,6 @@ export function CalendarContent() {
           icon={CalendarDays}
           title="Kalendermu masih sepi"
           description="Tambahkan acara pertamamu supaya jadwal harian lebih mudah dipantau."
-          action={
-            <Button type="button" onClick={() => openCreate()} className="rounded-xl">
-              <CalendarPlus className="size-4" />
-              Tambah acara
-            </Button>
-          }
         />
       ) : null}
 

@@ -310,9 +310,15 @@ export async function callGemini(options: {
   systemInstruction: string
   contents: GeminiContent[]
   maxOutputTokens?: number
+  /** Optional shorter budget so a correction retry still fits the route limit. */
+  maxTotalMs?: number
 }): Promise<GeminiResult> {
   const startedAt = Date.now()
-  const deadline = startedAt + TOTAL_BUDGET_MS
+  const budgetMs = Math.max(
+    5_000,
+    Math.min(options.maxTotalMs ?? TOTAL_BUDGET_MS, TOTAL_BUDGET_MS),
+  )
+  const deadline = startedAt + budgetMs
   const maxOutputTokens = Math.max(
     128,
     Math.min(options.maxOutputTokens ?? DEFAULT_MAX_OUTPUT_TOKENS, MAX_OUTPUT_TOKENS_CAP),

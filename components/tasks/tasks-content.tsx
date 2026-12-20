@@ -1,7 +1,7 @@
 "use client"
 
 import { useEffect, useMemo, useRef, useState } from "react"
-import { useSearchParams } from "next/navigation"
+import { usePathname, useRouter, useSearchParams } from "next/navigation"
 import {
   AlertCircle,
   CalendarDays,
@@ -10,7 +10,6 @@ import {
   FolderKanban,
   Loader2,
   Pencil,
-  Plus,
   Tag,
   Trash2,
 } from "lucide-react"
@@ -380,6 +379,8 @@ function TaskCard({
 
 export function TasksContent() {
   const searchParams = useSearchParams()
+  const pathname = usePathname()
+  const router = useRouter()
   const today = useTodayKey()
   const { items: tasks, loading, error, refresh, addItem, updateItem, deleteItem } = useUserCollection<TaskRecord>("tasks")
   const { items: projects } = useUserCollection<ProjectRecord>("projects")
@@ -408,12 +409,15 @@ export function TasksContent() {
     if (searchParams.get("new") === "1") {
       const key = searchParams.toString()
       if (handledNewRef.current !== key) {
-        handledNewRef.current = key
+        handledNewRef.current = null
         setEditing(null)
         setFormOpen(true)
+        const next = new URLSearchParams(key)
+        next.delete("new")
+        router.replace(next.toString() ? `${pathname}?${next.toString()}` : pathname, { scroll: false })
       }
     }
-  }, [searchParams])
+  }, [pathname, router, searchParams])
 
   useEffect(() => {
     const filterParam = searchParams.get("filter")
@@ -472,11 +476,6 @@ export function TasksContent() {
       return (a.title ?? "").localeCompare(b.title ?? "", "id")
     })
   }, [filter, sort, tasks, today])
-
-  function openCreate() {
-    setEditing(null)
-    setFormOpen(true)
-  }
 
   function openEdit(task: TaskRecord) {
     setEditing(task)
@@ -546,10 +545,6 @@ export function TasksContent() {
         <p className="text-sm text-muted-foreground">
           {loading ? "Memuat tugas..." : `${counts.active} aktif · ${counts.done} selesai${counts.overdue ? ` · ${counts.overdue} terlambat` : ""}`}
         </p>
-        <Button type="button" onClick={openCreate} className="rounded-xl sm:w-auto">
-          <Plus className="size-4" />
-          Tambah tugas
-        </Button>
       </div>
 
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
@@ -631,12 +626,6 @@ export function TasksContent() {
               : filter === "overdue"
                 ? "Kerja bagus! Semua tenggat masih terkendali."
                 : "Coba ganti filter atau tambah tugas baru."
-          }
-          action={
-            <Button type="button" onClick={openCreate} className="rounded-xl">
-              <Plus className="size-4" />
-              Tambah tugas
-            </Button>
           }
         />
       ) : (

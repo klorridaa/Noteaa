@@ -21,7 +21,7 @@ function isValidTags(value: unknown): value is string[] {
 }
 
 function validateActions(value: unknown): ChatAction[] | null {
-  if (!Array.isArray(value) || value.length === 0 || value.length > 8) return null
+  if (!Array.isArray(value) || value.length === 0 || value.length > 20) return null
 
   const actions: ChatAction[] = []
   for (const item of value) {
@@ -179,6 +179,30 @@ function isSameOrigin(request: Request) {
   return !origin || origin === new URL(request.url).origin
 }
 
+function orderActionsForApply(actions: ChatAction[]): ChatAction[] {
+  const createdProjects = actions.filter(
+    (action): action is Extract<ChatAction, { type: "create_project" }> => action.type === "create_project",
+  )
+  if (createdProjects.length === 1) {
+    const projectName = createdProjects[0].name
+    const normalized = projectName.trim().toLocaleLowerCase("id-ID")
+    for (const action of actions) {
+      if (action.type !== "create_task") continue
+      if (!action.project || action.project.trim().toLocaleLowerCase("id-ID") === normalized) {
+        action.project = projectName
+      }
+    }
+  }
+
+  const rank = (action: ChatAction) => {
+    if (action.type === "create_project") return 0
+    if (action.type === "update_project" || action.type === "delete_project") return 1
+    if (action.type.endsWith("_task")) return 2
+    return 3
+  }
+  return [...actions].sort((a, b) => rank(a) - rank(b))
+}
+
 export async function POST(request: Request) {
   const userId = await getAuthenticatedUserId()
   if (!userId) return Response.json({ error: "Silakan login kembali." }, { status: 401 })
@@ -193,6 +217,7 @@ export async function POST(request: Request) {
 
   const actions = isRecord(body) ? validateActions(body.actions) : null
   if (!actions) return Response.json({ error: "Tindakan tidak valid." }, { status: 400 })
+  const orderedActions = orderActionsForApply(actions)
 
   try {
     const collectionForAction = (action: ChatAction) => {
@@ -213,7 +238,7 @@ export async function POST(request: Request) {
           return null
       }
     }
-    const existingActions = actions
+    const existingActions = orderedActions
       .map((action) => ({ action, target: collectionForAction(action) }))
       .filter((entry): entry is { action: ChatAction; target: NonNullable<ReturnType<typeof collectionForAction>> } =>
         entry.target !== null,
@@ -227,7 +252,7 @@ export async function POST(request: Request) {
 
     const firestore = getAdminFirestore()
     const batch = firestore.batch()
-    for (const action of actions) {
+    for (const action of orderedActions) {
       switch (action.type) {
         case "create_task":
           batch.create(getUserCollection(userId, "tasks").doc(), { ...action, createdAt: Date.now() })
@@ -273,7 +298,7 @@ export async function POST(request: Request) {
     await batch.commit()
 
     return Response.json(
-      { message: `${actions.length} perubahan berhasil diterapkan.` },
+      { message: `${orderedActions.length} perubahan berhasil diterapkan.` },
       { headers: { "Cache-Control": "private, no-store" } },
     )
   } catch (error) {

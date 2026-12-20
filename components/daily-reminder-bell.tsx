@@ -22,7 +22,10 @@ export function DailyReminderBell() {
   const browserNotificationsEnabled = preferences[0]?.pushNotifications === true
 
   useEffect(() => {
-    if (!userId || !remindersEnabled) return
+    if (!userId || !remindersEnabled) {
+      setUnread(false)
+      return
+    }
     const storageKey = `noteaa:daily-reminder:${userId}`
     let timer: ReturnType<typeof setTimeout> | undefined
 

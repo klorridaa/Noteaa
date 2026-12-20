@@ -1,13 +1,12 @@
 "use client"
 
 import { useEffect, useMemo, useRef, useState } from "react"
-import { useSearchParams } from "next/navigation"
+import { usePathname, useRouter, useSearchParams } from "next/navigation"
 import {
   AlertCircle,
   FileText,
   Loader2,
   Pencil,
-  Plus,
   Search,
   StickyNote,
   Trash2,
@@ -130,6 +129,8 @@ function NoteForm({
 
 export function NotesContent() {
   const searchParams = useSearchParams()
+  const pathname = usePathname()
+  const router = useRouter()
   const { items: notes, loading, error, refresh, addItem, updateItem, deleteItem } =
     useUserCollection<NoteRecord>("notes")
   const [query, setQuery] = useState("")
@@ -144,12 +145,15 @@ export function NotesContent() {
     if (searchParams.get("new") === "1") {
       const key = searchParams.toString()
       if (handledNewRef.current !== key) {
-        handledNewRef.current = key
+        handledNewRef.current = null
         setEditing(null)
         setFormOpen(true)
+        const next = new URLSearchParams(key)
+        next.delete("new")
+        router.replace(next.toString() ? `${pathname}?${next.toString()}` : pathname, { scroll: false })
       }
     }
-  }, [searchParams])
+  }, [pathname, router, searchParams])
 
   useEffect(() => {
     setHighlightId(searchParams.get("highlight"))
@@ -175,11 +179,6 @@ export function NotesContent() {
       return title.includes(needle) || content.includes(needle)
     })
   }, [query, sortedNotes])
-
-  function openCreate() {
-    setEditing(null)
-    setFormOpen(true)
-  }
 
   function openEdit(note: NoteRecord) {
     setEditing(note)
@@ -243,10 +242,6 @@ export function NotesContent() {
             </button>
           ) : null}
         </div>
-        <Button type="button" onClick={openCreate} className="rounded-xl sm:w-auto">
-          <Plus className="size-4" />
-          Tambah catatan
-        </Button>
       </div>
 
       {error ? <ErrorState message={error} onRetry={refresh} /> : null}
@@ -258,12 +253,6 @@ export function NotesContent() {
           icon={StickyNote}
           title="Belum ada catatan"
           description="Simpan ide, ringkasan rapat, atau pengingat agar tidak mudah hilang."
-          action={
-            <Button type="button" onClick={openCreate} className="rounded-xl">
-              <Plus className="size-4" />
-              Tambah catatan
-            </Button>
-          }
         />
       ) : filteredNotes.length === 0 ? (
         <EmptyState
