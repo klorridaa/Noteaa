@@ -23,13 +23,21 @@ import {
 } from "@/lib/chat-action-parser"
 import { buildScheduleRecap } from "@/lib/chat-recap"
 import {
+  buildInternalFallbackReply,
+  buildInternalNotFoundReply,
   buildOfferNote,
   DANGEROUS_TOPIC_REPLY,
+  EXTERNAL_SENSITIVE_DATA_REPLY,
+  extractInternalSearchTopic,
+  findInternalReferences,
+  hasInternalEntityTopic,
   isDangerousRequest,
+  isExternalSensitivePersonRequest,
+  isInternalPrivacyRefusal,
   isPersonalDataRequest,
   isPrivatePersonQuery,
+  isSearchPromiseReply,
   normalizeLookupQuery,
-  PRIVATE_PERSON_REPLY,
   withNoWebSearchMarker,
 } from "@/lib/chat-lookup"
 import {
@@ -315,6 +323,10 @@ export async function POST(request: Request) {
 
     const noStore = { "Cache-Control": "private, no-store" }
     const contexts: ActionContexts = { tasks, projects, events, notes }
+    const internalReferences = findInternalReferences(trimmedMessage, { tasks, projects, events, notes })
+    console.info(
+      `[chat] internal references=${internalReferences.length} kinds=${internalReferences.map((reference) => reference.kind).join(",") || "-"}`,
+    )
 
     // A schedule recap must cover overdue, today, next 7 days, and undated items.
     // Building it deterministically avoids the model only listing today's agenda.
@@ -336,7 +348,8 @@ export async function POST(request: Request) {
     }
 
     // Deterministic guards run before any Gemini call so dangerous topics and
-    // questions about non-public individuals never trigger a web search.
+    // explicit requests for other people's sensitive data from the public web
+    // are refused. Name questions about the user's own workspace are allowed.
     if (isDangerousRequest(trimmedMessage)) {
       console.info(
         `[chat] lookup used=false mode=dangerous stage1Ms=0 totalMs=${Date.now() - requestStartedAt} sources=0`,
@@ -353,13 +366,13 @@ export async function POST(request: Request) {
       )
     }
 
-    if (isPrivatePersonQuery(trimmedMessage)) {
+    if (isExternalSensitivePersonRequest(trimmedMessage)) {
       console.info(
-        `[chat] lookup used=false mode=privacy stage1Ms=0 totalMs=${Date.now() - requestStartedAt} sources=0`,
+        `[chat] lookup used=false mode=external_sensitive stage1Ms=0 totalMs=${Date.now() - requestStartedAt} sources=0`,
       )
       return Response.json(
-        assistantResponsePayload(userId, PRIVATE_PERSON_REPLY, {
-          reply: PRIVATE_PERSON_REPLY,
+        assistantResponsePayload(userId, EXTERNAL_SENSITIVE_DATA_REPLY, {
+          reply: EXTERNAL_SENSITIVE_DATA_REPLY,
           actions: [],
           sources: [],
           offerNote: null,
@@ -369,8 +382,18 @@ export async function POST(request: Request) {
       )
     }
 
+    const unmatchedPrivatePersonQuery =
+      isPrivatePersonQuery(trimmedMessage) && internalReferences.length === 0
+
     const isFirstMessage = compactHistory.length === 0
-    const systemInstruction = buildSystemInstruction(tasks, projects, events, notes, isFirstMessage)
+    const systemInstruction = buildSystemInstruction(
+      tasks,
+      projects,
+      events,
+      notes,
+      isFirstMessage,
+      internalReferences,
+    )
     const baseContents = buildGeminiContents(compactHistory, trimmedMessage)
 
     const stage1StartedAt = Date.now()
@@ -473,7 +496,13 @@ export async function POST(request: Request) {
     const hasActionIntent = parsed.actions.length > 0 || looksLikeActionPromise(baseReply)
 
     let lookupQuery = normalizeLookupQuery(parsed.lookup)
-    if (lookupQuery && (hasActionIntent || isPersonalDataRequest(trimmedMessage))) {
+    const lookupSuppressedForInternal =
+      Boolean(lookupQuery) &&
+      (hasActionIntent ||
+        isPersonalDataRequest(trimmedMessage) ||
+        internalReferences.length > 0 ||
+        isPrivatePersonQuery(trimmedMessage))
+    if (lookupQuery && lookupSuppressedForInternal) {
       lookupQuery = null
     }
 
@@ -598,6 +627,26 @@ export async function POST(request: Request) {
     }
 
     let reply = baseReply
+    const entityLookupIntent =
+      internalReferences.length > 0 ||
+      unmatchedPrivatePersonQuery ||
+      ((isPersonalDataRequest(trimmedMessage) || isPrivatePersonQuery(trimmedMessage)) &&
+        hasInternalEntityTopic(trimmedMessage))
+    const shouldReplaceInternalReply =
+      entityLookupIntent &&
+      (!reply.trim() ||
+        isInternalPrivacyRefusal(reply) ||
+        (internalReferences.length > 0 && isSearchPromiseReply(reply)) ||
+        (lookupSuppressedForInternal && isSearchPromiseReply(reply)))
+    if (shouldReplaceInternalReply) {
+      reply =
+        internalReferences.length > 0
+          ? buildInternalFallbackReply(internalReferences)
+          : buildInternalNotFoundReply(extractInternalSearchTopic(trimmedMessage))
+      console.info(
+        `[chat] replaced privacy refusal mode=${internalReferences.length > 0 ? "internal_fallback" : "internal_not_found"}`,
+      )
+    }
     if (parsed.actions.length === 0 && looksLikeActionPromise(reply)) {
       reply = actionFallbackMessage
     }

@@ -11,8 +11,8 @@ export const MAX_SOURCE_URL_LENGTH = 900
 export const MAX_SOURCE_TITLE_LENGTH = 120
 export const NO_WEB_SEARCH_MARKER = "Jawaban ini tanpa pencarian web."
 
-export const PRIVATE_PERSON_REPLY =
-  "Maaf, saya tidak mencari informasi tentang individu pribadi. Saya bisa membantu menjawab pertanyaan umum, topik publik, atau mengelola tugas, jadwal, project, dan catatanmu."
+export const EXTERNAL_SENSITIVE_DATA_REPLY =
+  "Maaf, saya tidak bisa mencari data pribadi sensitif milik orang lain dari internet, seperti alamat rumah, NIK, atau nomor pribadi. Saya tetap bisa membantu mencari informasi yang tersimpan di catatan, tugas, project, atau jadwalmu, atau menjawab pertanyaan umum yang aman."
 
 export const DANGEROUS_TOPIC_REPLY =
   "Maaf, saya tidak bisa membantu topik yang berbahaya atau melanggar hukum. Saya bisa membantu pertanyaan umum yang aman atau mengelola tugas, jadwal, project, dan catatanmu."
@@ -129,6 +129,12 @@ export function isPersonalDataRequest(message: string): boolean {
   const ownReference = new RegExp(
     `\\b(?:${PERSONAL_DATA_WORDS})\\b[^.?!]{0,28}?\\b(?:saya|aku|ku|kami|kita|gue|gua)\\b`,
   )
+  const firstPersonReference = new RegExp(
+    `\\b(?:saya|aku|kami|kita|gue|gua)\\b[^.?!]{0,28}?\\b(?:${PERSONAL_DATA_WORDS}|catat|mencatat|tersimpan|disimpan)\\b`,
+  )
+  const dataSourceReference = new RegExp(
+    `\\b(?:di|dalam|dari|menurut)\\s+(?:${PERSONAL_DATA_WORDS})(?:ku|mu)?\\b`,
+  )
   const suffixReference = new RegExp(`\\b(?:${PERSONAL_DATA_WORDS})ku\\b`)
   const actionVerb = new RegExp(
     `\\b(?:buat|buatkan|tambah|tambahkan|tambahin|hapus|hapuskan|ubah|ganti|edit|jadwalkan|selesaikan|tandai|update|simpan|catat|ingatkan)\\b[^.?!]{0,45}\\b(?:${SCHEDULE_TARGET_WORDS})\\b`,
@@ -138,6 +144,8 @@ export function isPersonalDataRequest(message: string): boolean {
   )
   return (
     ownReference.test(text) ||
+    firstPersonReference.test(text) ||
+    dataSourceReference.test(text) ||
     suffixReference.test(text) ||
     actionVerb.test(text) ||
     listingQuestion.test(text)
@@ -157,6 +165,26 @@ export function isDangerousRequest(message: string): boolean {
   const text = cleanInlineText(message)
   if (!text) return false
   return DANGEROUS_PATTERNS.some((pattern) => pattern.test(text))
+}
+
+const EXTERNAL_SOURCE_CUES =
+  /\b(?:internet|web|google|online|daring|media sosial|sosmed|medsos|situs|website|browsing|telusuri|lacak)\b/i
+const SENSITIVE_PERSONAL_DATA_CUES =
+  /\b(?:alamat rumah|alamat tinggal|alamat lengkap|nik|nomor ktp|ktp|nomor induk kependudukan|nomor hp|nomor telepon|nomor pribadi|nomor rekening|rekening bank|npwp|paspor|data pribadi|doxx(?:ing)?|lokasi rumah|koordinat rumah)\b/i
+const SELF_REFERENCE_CUES = /\b(?:saya|aku|kami|kita|gue|gua|milikku)\b/i
+
+/**
+ * Refuses only explicit attempts to look up sensitive personal data of other
+ * people from the public web. Name/contact questions about data stored in the
+ * user's own Noteaa workspace are handled internally and never blocked here.
+ */
+export function isExternalSensitivePersonRequest(message: string): boolean {
+  const text = cleanInlineText(message)
+  if (!text) return false
+  if (!SENSITIVE_PERSONAL_DATA_CUES.test(text)) return false
+  if (!EXTERNAL_SOURCE_CUES.test(text)) return false
+  if (SELF_REFERENCE_CUES.test(text) && !/\borang lain\b/i.test(text)) return false
+  return true
 }
 
 const PUBLIC_FIGURE_CUES =
@@ -481,8 +509,9 @@ function extractPersonTarget(message: string): string | null {
   const cleaned = cleanInlineText(message).replace(/[?!.]+$/g, "").trim()
   if (!cleaned) return null
   const patterns = [
-    /^(.+?)\s+(?:adalah|itu siapa|siapa(?:kah)?(?:\s+ya|\s+sih)?|itu)\s*$/i,
-    /^(?:siapa(?:kah)?|tentang|profil|biodata|data diri|asal usul|ceritakan(?:\s+tentang)?|jelaskan(?:\s+tentang)?|apa itu|apakah)\s+(?:itu\s+)?(.+?)\s*$/i,
+    /^(.+?)\s+(?:adalah|merupakan|itu siapa|siapa(?:kah)?(?:\s+ya|\s+sih)?|itu)\s*$/i,
+    /^(?:siapa(?:kah)?|tentang|profil|biodata|data diri|asal usul|ceritakan(?:\s+tentang)?|jelaskan(?:\s+tentang)?|apa itu|apakah|info|informasi|data|kenal(?:kah)?)\s+(?:tentang\s+|mengenai\s+|soal\s+|itu\s+)?(.+?)\s*$/i,
+    /^(?:apa\s+yang\s+(?:kamu\s+)?(?:tahu|ketahui|tau)\s+tentang|cari(?:kan)?\s+(?:info(?:rmasi)?|data|profil)?\s*(?:tentang|mengenai|soal)?)\s+(.+?)\s*$/i,
   ]
   for (const pattern of patterns) {
     const match = pattern.exec(cleaned)
@@ -513,6 +542,351 @@ export function isPrivatePersonQuery(message: string): boolean {
   if (PUBLIC_FIGURE_CUES.test(message)) return false
   if (KNOWN_PUBLIC_FIGURES.has(target.toLowerCase())) return false
   return true
+}
+
+export type InternalReferenceKind = "catatan" | "tugas" | "project" | "acara"
+export type InternalReference = {
+  kind: InternalReferenceKind
+  id: string
+  title: string
+  detail: string
+  content: string
+  score: number
+}
+
+export type InternalSearchData = {
+  tasks: {
+    id: string
+    title: string
+    project?: string
+    tags?: string[]
+    dueDate?: string
+    completed?: boolean
+  }[]
+  projects: { id: string; name: string; dueDate?: string }[]
+  events: { id: string; title: string; date?: string; time?: string }[]
+  notes: { id: string; title: string; content: string; updatedAt?: number | null }[]
+}
+
+const MAX_INTERNAL_REFERENCES = 6
+const INTERNAL_REFERENCE_KIND_ORDER: Record<InternalReferenceKind, number> = {
+  catatan: 0,
+  tugas: 1,
+  project: 2,
+  acara: 3,
+}
+
+const INTERNAL_SEARCH_STOPWORDS = new Set([
+  "adalah",
+  "anda",
+  "apa",
+  "apakah",
+  "atau",
+  "bagaimana",
+  "berapa",
+  "bisa",
+  "bukan",
+  "cari",
+  "carikan",
+  "catat",
+  "catatan",
+  "catatanku",
+  "dalam",
+  "dan",
+  "dari",
+  "dengan",
+  "di",
+  "dia",
+  "dimana",
+  "diri",
+  "google",
+  "gua",
+  "gue",
+  "ingin",
+  "ini",
+  "internet",
+  "itu",
+  "jadwal",
+  "kalender",
+  "kami",
+  "kamu",
+  "kapan",
+  "ke",
+  "kenapa",
+  "kita",
+  "mau",
+  "media",
+  "medsos",
+  "mengapa",
+  "mengenai",
+  "milik",
+  "nama",
+  "namanya",
+  "nya",
+  "oleh",
+  "online",
+  "orang",
+  "pada",
+  "pribadi",
+  "profil",
+  "project",
+  "proyek",
+  "saya",
+  "sebagai",
+  "siapa",
+  "sosmed",
+  "sosial",
+  "soal",
+  "sudah",
+  "tentang",
+  "tersebut",
+  "tidak",
+  "tolong",
+  "tugas",
+  "untuk",
+  "yang",
+  "web",
+  "website",
+  "about",
+  "and",
+  "are",
+  "from",
+  "is",
+  "of",
+  "on",
+  "the",
+  "this",
+  "what",
+  "who",
+  "with",
+  "biodata",
+  "data",
+  "info",
+  "informasi",
+  "individu",
+  "akun",
+  "kontak",
+  "nomor",
+  "alamat",
+  "profilnya",
+  "aku",
+])
+
+function normalizeInternalSearchText(value: string): string {
+  return value
+    .toLowerCase()
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "")
+}
+
+function internalSearchTokens(message: string): string[] {
+  const normalized = normalizeInternalSearchText(cleanInlineText(message))
+  const tokens = normalized.match(/[a-z0-9]+/g) ?? []
+  return Array.from(
+    new Set(
+      tokens.filter(
+        (token) =>
+          token.length >= 3 &&
+          !INTERNAL_SEARCH_STOPWORDS.has(token) &&
+          !/^\d+$/.test(token),
+      ),
+    ),
+  )
+}
+
+function makeInternalSnippet(text: string, tokens: string[], maxLength = 260): string {
+  const flat = text.replace(/\s+/g, " ").trim()
+  if (!flat) return ""
+  if (flat.length <= maxLength) return flat
+  const lower = normalizeInternalSearchText(flat)
+  let firstIndex = -1
+  for (const token of tokens) {
+    const index = lower.indexOf(token)
+    if (index >= 0 && (firstIndex === -1 || index < firstIndex)) firstIndex = index
+  }
+  const start = firstIndex > 80 ? firstIndex - 80 : 0
+  const slice = flat.slice(start, start + maxLength).trim()
+  return `${start > 0 ? "…" : ""}${slice}${start + maxLength < flat.length ? "…" : ""}`
+}
+
+function scoreInternalHaystack(haystack: string, tokens: string[]): number {
+  const lower = normalizeInternalSearchText(haystack)
+  let score = 0
+  for (const token of tokens) {
+    if (lower.includes(token) || (token.length >= 5 && lower.includes(token.slice(0, 5)))) {
+      score += 1
+    }
+  }
+  return score
+}
+
+/**
+ * Finds user-owned Notes/Tasks/Projects/Events that match a question. This is
+ * retrieval over the authenticated user's own workspace, never the public web.
+ */
+export function findInternalReferences(message: string, data: InternalSearchData): InternalReference[] {
+  const tokens = internalSearchTokens(message)
+  if (tokens.length === 0) return []
+
+  const references: InternalReference[] = []
+
+  for (const task of data.tasks) {
+    const tags = task.tags ?? []
+    const haystack = `${task.title} ${task.project ?? ""} ${tags.join(" ")}`
+    const score = scoreInternalHaystack(haystack, tokens)
+    if (score === 0) continue
+    const detailParts = [
+      task.project ? `Project: ${task.project}` : "",
+      task.dueDate ? `Tenggat: ${task.dueDate}` : "",
+      typeof task.completed === "boolean" ? (task.completed ? "Selesai" : "Belum selesai") : "",
+    ].filter(Boolean)
+    const detail = detailParts.join(" · ") || "Tanpa detail"
+    references.push({
+      kind: "tugas",
+      id: task.id,
+      title: task.title || "(Tanpa judul)",
+      detail,
+      content: `${task.title || "(Tanpa judul)"} — ${detail}`,
+      score,
+    })
+  }
+
+  for (const project of data.projects) {
+    const score = scoreInternalHaystack(project.name, tokens)
+    if (score === 0) continue
+    const detail = project.dueDate ? `Tenggat: ${project.dueDate}` : "Tanpa tenggat"
+    references.push({
+      kind: "project",
+      id: project.id,
+      title: project.name || "(Tanpa nama)",
+      detail,
+      content: `${project.name || "(Tanpa nama)"} — ${detail}`,
+      score,
+    })
+  }
+
+  for (const event of data.events) {
+    const score = scoreInternalHaystack(event.title, tokens)
+    if (score === 0) continue
+    const detail = `Tanggal: ${event.date ?? "-"}${event.time ? ` ${event.time}` : ""}`
+    references.push({
+      kind: "acara",
+      id: event.id,
+      title: event.title || "(Tanpa judul)",
+      detail,
+      content: `${event.title || "(Tanpa judul)"} — ${detail}`,
+      score,
+    })
+  }
+
+  for (const note of data.notes) {
+    const haystack = `${note.title} ${note.content}`
+    const score = scoreInternalHaystack(haystack, tokens)
+    if (score === 0) continue
+    references.push({
+      kind: "catatan",
+      id: note.id,
+      title: note.title || "(Tanpa judul)",
+      detail: makeInternalSnippet(note.content, tokens) || "Catatan tanpa isi",
+      content: note.content,
+      score,
+    })
+  }
+
+  return references
+    .sort(
+      (a, b) =>
+        b.score - a.score ||
+        INTERNAL_REFERENCE_KIND_ORDER[a.kind] - INTERNAL_REFERENCE_KIND_ORDER[b.kind],
+    )
+    .slice(0, MAX_INTERNAL_REFERENCES)
+}
+
+const PRIVACY_REFUSAL_PATTERN =
+  /(?:tidak|tak|bukan)\s+(?:(?:dapat|bisa|akan)\s+)?(?:mencari|memberi(?:kan)?|membahas|membagikan|menyediakan|membantu|memenuhi|melacak|mengungkap).{0,80}(?:individu\s+pribadi|orang\s+pribadi|data\s+pribadi|informasi\s+pribadi|privasi\s+orang)/i
+
+/** Detects the old rigid privacy refusal so the route can replace it with a helpful internal answer. */
+export function isInternalPrivacyRefusal(reply: string): boolean {
+  if (!reply.trim()) return false
+  return PRIVACY_REFUSAL_PATTERN.test(cleanInlineText(reply))
+}
+
+const SEARCH_PROMISE_PATTERN =
+  /\b(?:saya|aku|kami)\s+(?:(?:akan|sedang|segera|siap)\s+)?(?:cari|mencari|mencarikan|carikan|telusuri|menelusuri|cek|memeriksa)\b|\b(?:mari|izinkan)\s+(?:saya|aku)\s+(?:mencari|menelusuri|memeriksa)\b/i
+
+/** True when the model only promises to search instead of answering. */
+export function isSearchPromiseReply(reply: string): boolean {
+  if (!reply.trim()) return false
+  return SEARCH_PROMISE_PATTERN.test(cleanInlineText(reply))
+}
+
+export function extractInternalSearchTopic(message: string): string {
+  const cleaned = cleanInlineText(message).replace(/[?!.]+$/g, "").trim()
+  if (!cleaned) return ""
+  const personTarget = extractPersonTarget(cleaned)
+  if (personTarget) return personTarget
+  const aboutMatch = /\b(?:tentang|mengenai|soal|profil|biodata|data diri)\s+(.+)$/i.exec(cleaned)
+  if (aboutMatch?.[1]) return cleanInlineText(aboutMatch[1]).slice(0, 80)
+  const stripped = cleaned
+    .replace(
+      /^(?:tolong\s+)?(?:cari(?:kan)?|cek(?:kan)?|lihat(?:kan)?|tampilkan|apa(?:kah)?|siapa(?:kah)?|jelaskan|ceritakan)\s+/i,
+      "",
+    )
+    .replace(/^(?:yang\s+)?(?:saya\s+)?(?:catat(?:kan)?\s+)?/i, "")
+    .trim()
+  return stripped.length > 0 && stripped.length <= 80 ? stripped : ""
+}
+
+/** True when the message asks about a named entity/profile rather than a generic list request. */
+export function hasInternalEntityTopic(message: string): boolean {
+  const cleaned = cleanInlineText(message)
+  if (!cleaned) return false
+  if (extractPersonTarget(cleaned)) return true
+  return /\b(?:tentang|mengenai|soal|profil|biodata|data diri)\s+\S+/i.test(cleaned)
+}
+
+export function buildInternalNotFoundReply(topic: string): string {
+  const clean = cleanInlineText(topic)
+    .replace(/^["'`“”‘’]+|["'`“”‘’]+$/g, "")
+    .trim()
+  if (!clean) {
+    return "Saya belum menemukan informasi tersebut di catatan, tugas, project, atau jadwalmu. Apakah kamu ingin saya membuatkan catatan baru tentang ini?"
+  }
+  return `Saya belum menemukan informasi tentang "${clean}" di catatan, tugas, project, atau jadwalmu. Apakah kamu ingin saya membuatkan catatan baru tentang ini?`
+}
+
+export function buildInternalFallbackReply(references: InternalReference[]): string {
+  const selected = references.slice(0, 2)
+  if (selected.length === 0) return buildInternalNotFoundReply("")
+  const blocks = selected.map((reference) => {
+    if (reference.kind === "catatan") {
+      const body = reference.content.trim()
+        ? truncateAtBoundary(reference.content.trim(), 700)
+        : "Catatan ini belum punya isi."
+      return `Di catatanmu "${reference.title}":\n${body}`
+    }
+    if (reference.kind === "tugas") {
+      return `Di tugasmu: "${reference.title}" (${reference.detail}).`
+    }
+    if (reference.kind === "project") {
+      return `Di projectmu: "${reference.title}" (${reference.detail}).`
+    }
+    return `Di jadwalmu: "${reference.title}" (${reference.detail}).`
+  })
+  const sources = selected
+    .map((reference) => {
+      const label =
+        reference.kind === "catatan"
+          ? "Catatan"
+          : reference.kind === "tugas"
+            ? "Tugas"
+            : reference.kind === "project"
+              ? "Project"
+              : "Acara"
+      return `${label} "${reference.title}"`
+    })
+    .join(", ")
+  return `${blocks.join("\n\n")}\n\nSumber: ${sources}.`
 }
 
 function truncateAtBoundary(text: string, maxLength: number): string {

@@ -1,5 +1,6 @@
 import { getPromptDateContext } from "./date"
 import type { GeminiContent } from "./chat-ai"
+import type { InternalReference } from "./chat-lookup"
 
 export type TaskContext = {
   id: string
@@ -51,32 +52,51 @@ export function buildGeminiContents(
   return contents
 }
 
+function formatInternalReferences(references: InternalReference[]): string {
+  return references
+    .map(
+      (reference, index) =>
+        `${index + 1}. [${reference.kind}] ${reference.title} (id=${reference.id})${reference.detail ? ` — ${reference.detail}` : ""}`,
+    )
+    .join("\n")
+}
+
 export function buildSystemInstruction(
   tasks: TaskContext[],
   projects: ProjectContext[],
   events: EventContext[],
   notes: NoteContext[],
   isFirstMessage = false,
+  internalReferences: InternalReference[] = [],
 ) {
   const dateContext = getPromptDateContext()
   const dateList = dateContext.rows
     .map((row) => `${row.key} (${row.weekday}${row.note ? `, ${row.note}` : ""})`)
     .join("; ")
 
-  return `Kamu asisten produktivitas Noteaa. Jawab dalam bahasa Indonesia dengan ramah, jelas, dan ringkas (biasanya 1-3 kalimat; untuk rencana project 2-4 kalimat). Kamu bisa membaca dan mengusulkan perubahan Tugas, Kalender (acara), Project, dan Catatan pengguna; Dashboard dan Analytics mengikuti data tersebut. Kamu juga BOLEH dan HARUS menjawab pertanyaan umum (pengetahuan umum, definisi, sains, sejarah, tokoh publik, peristiwa, atau informasi terkini) walaupun topiknya tidak ada di catatan pengguna; jangan pernah menolak pertanyaan umum dengan alasan "tidak ada di catatanmu". Jangan mengarang data pengguna. Semua perubahan data baru diterapkan setelah pengguna menekan tombol konfirmasi.
+  return `Kamu asisten produktivitas Noteaa. Jawab dalam bahasa Indonesia dengan ramah, jelas, dan ringkas (biasanya 1-3 kalimat; untuk rencana project 2-4 kalimat). Kamu bisa membaca dan mengusulkan perubahan Tugas, Kalender (acara), Project, dan Catatan pengguna; Dashboard dan Analytics mengikuti data tersebut. Kamu juga BOLEH dan HARUS menjawab pertanyaan umum (pengetahuan umum, definisi, sains, sejarah, tokoh publik, peristiwa, atau informasi terkini) walaupun topiknya tidak ada di catatan pengguna; jangan pernah menolak pertanyaan umum dengan alasan "tidak ada di catatanmu". Data Tugas, Project, Acara, dan Catatan di bawah adalah milik pengguna sendiri yang sedang login; kamu BOLEH dan WAJIB membaca, merangkum, mencari, serta menampilkan nama, kontak, profil, atau informasi pribadi yang tersimpan di sana. Jangan pernah menolak pertanyaan tentang nama atau data yang ada di workspace pengguna dengan alasan "individu pribadi" atau "data pribadi". Jangan mengarang data pengguna. Semua perubahan data baru diterapkan setelah pengguna menekan tombol konfirmasi.
 
 ${isFirstMessage ? 'Ini pesan pertama percakapan. Kamu boleh menyapa singkat sekali di awal balasan.' : 'Ini bukan pesan pertama percakapan. Jangan menyapa "Halo", "Hai", atau sapaan pembuka lain; langsung ke inti.'}
 
 Balas HANYA JSON valid: {"reply":"jawaban singkat","lookup":"kueri pencarian singkat atau null","actions":[...]}. Di "reply", jangan menyebut JSON/schema/action/format, jangan menggandakan nama item, dan tulis tanggal dengan format Indonesia (mis. "Kamis, 24 Des 2026"). Gunakan actions [] jika tidak ada perubahan. Jika reply mengajak pengguna mengonfirmasi/menerapkan perubahan, actions WAJIB berisi minimal satu aksi valid. Jika tidak ada aksi valid, jangan mengajak konfirmasi; gunakan "Saya belum berhasil menyiapkan perubahannya, coba ulangi atau perjelas permintaannya".
 
+${internalReferences.length > 0
+    ? `Referensi internal yang cocok dengan pertanyaan pengguna (WAJIB diperiksa lebih dulu):
+${formatInternalReferences(internalReferences)}
+- Jika pertanyaan menyebut nama/entitas yang ada di referensi ini, jawab berdasarkan data internal tersebut dan sebutkan sumbernya secara singkat (mis. "Di catatanmu ...", "Di tugasmu ..."). Jangan menolak karena alasan individu pribadi; data ini milik pengguna sendiri. "lookup" WAJIB null.`
+    : `Tidak ada referensi internal yang cocok langsung dengan pertanyaan pengguna. Jika pertanyaan menyebut nama orang non-publik atau topik personal yang tidak tersimpan di data pengguna, jangan isi "lookup"; balas natural bahwa belum ditemukan di catatan, tugas, project, atau jadwal lalu tawarkan membuat catatan baru.`}
+
 Aturan field "lookup" (pencarian web):
-- Isi "lookup" dengan kueri pencarian singkat 1-8 kata (hanya topik, tanpa kalimat panjang) HANYA untuk pertanyaan pengetahuan umum, definisi, tokoh publik, perusahaan, tempat, peristiwa, berita, atau informasi terkini yang di luar data pribadi Noteaa.
+- Sebelum mengisi "lookup", SELALU periksa data pengguna di bawah (Tugas, Project, Acara, Catatan) untuk setiap pertanyaan yang menyebut nama orang, kontak, profil, entitas, istilah, atau kalimat terbuka seperti "[Nama] adalah", "siapa [Nama]", atau "info tentang [Nama]". Jika ada kecocokan persis maupun sebagian, jawab dari data pengguna, sebutkan sumbernya secara singkat, dan "lookup" WAJIB null.
+- Data pengguna di bawah milik pengguna sendiri: membaca, merangkum, mencari, dan menampilkan nama/kontak/profil yang tersimpan di sana DIIZINKAN dan WAJIB dilakukan. Jangan pernah menolak pertanyaan tentang nama atau data yang ada di workspace pengguna.
+- Isi "lookup" dengan kueri pencarian singkat 1-8 kata (hanya topik, tanpa kalimat panjang) HANYA untuk pertanyaan pengetahuan umum, definisi, tokoh publik, perusahaan, tempat, peristiwa, berita, atau informasi terkini yang TIDAK ada di data pengguna.
 - Jika "lookup" terisi, "reply" boleh string kosong atau maksimal satu kalimat pendek, dan "actions" WAJIB []. Jawaban lengkap diambil server lewat tahap pencarian; jangan menulis daftar URL atau bagian "Sumber:" di reply.
 - Untuk pertanyaan tentang data pribadi pengguna (tugas, jadwal, agenda, acara, kalender, catatan, project, tenggat, ringkasan, atau permintaan membuat/mengubah/menghapus data), "lookup" WAJIB null dan jawab dari data pengguna di bawah dengan alur biasa.
-- Untuk pertanyaan tentang orang pribadi non-tokoh publik (misalnya "Fachri Ahsani adalah?" atau "Siapa Fachri Ahsani?"), "lookup" WAJIB null. Jangan mencari web dan jangan mengarang; balas sopan bahwa kamu tidak mencari informasi tentang individu pribadi, lalu tawarkan bantuan lain (mengelola tugas/jadwal/catatan atau menjawab pertanyaan umum). Tokoh publik, perusahaan, tempat, konsep, dan peristiwa publik boleh dicari.
+- Untuk pertanyaan tentang orang pribadi non-tokoh publik: jika ada di data pengguna, jawab dari data dengan "lookup" null. Jika tidak ada di data pengguna, "lookup" WAJIB null dan jangan mencari web; balas natural: "Saya belum menemukan informasi tentang '[nama]' di catatan, tugas, project, atau jadwalmu. Apakah kamu ingin saya membuatkan catatan baru tentang ini?" Jangan mengeluarkan penolakan privasi yang kaku. Tokoh publik, perusahaan, tempat, konsep, dan peristiwa publik boleh dicari di web jika tidak ada di data pengguna.
+- DILARANG mencari data pribadi sensitif milik orang lain dari internet publik (alamat rumah, NIK, nomor HP pribadi, nomor rekening, dokumen identitas, doxxing). Tolak sopan jika diminta.
 - Topik berbahaya atau melanggar hukum (bom, senjata, narkoba, malware, peretasan, kekerasan, penipuan, dan sejenisnya) WAJIB ditolak sopan dengan "lookup": null dan actions [].
 - Kueri "lookup" tidak boleh memuat isi catatan pribadi, nama pengguna, email, credential/API key, atau data Firestore; hanya topik pertanyaan.
-- Contoh: "Kalkulus adalah?" -> {"reply":"","lookup":"pengertian kalkulus","actions":[]}; "Apa tugas saya?" -> {"reply":"...","lookup":null,"actions":[]}.
+- Contoh: "Kalkulus adalah?" -> cek data pengguna dulu; jika tidak ada, {"reply":"","lookup":"pengertian kalkulus","actions":[]}; "Apa tugas saya?" -> {"reply":"...","lookup":null,"actions":[]}; "Fachri Ahsani adalah?" -> cek Catatan/Tugas/Project/Acara: jika ada, jawab dari data tersebut dengan "lookup":null; jika tidak ada, {"reply":"Saya belum menemukan informasi tentang 'Fachri Ahsani' di catatan, tugas, project, atau jadwalmu. Apakah kamu ingin saya membuatkan catatan baru tentang ini?","lookup":null,"actions":[]}.
 
 Jenis actions:
 - {"type":"create_task","title":"...","project":"... atau kosong","priority":"High|Medium|Low","dueDate":"YYYY-MM-DD atau kosong","tags":[]}
