@@ -37,6 +37,7 @@ import { cn } from "@/lib/utils"
 
 type Proposal = {
   actions: ChatAction[]
+  actionTicket: string
   applying: boolean
 }
 
@@ -49,7 +50,6 @@ type UiMessage = {
   sources?: ChatSource[]
   noteSaved?: boolean
   actionsApplied?: boolean
-  local?: boolean
 }
 
 type EditMode = { messageId: string; previousInput: string }
@@ -273,6 +273,7 @@ export function ChatContent() {
     error: historyError,
     refresh: refreshHistory,
     addItem: addMessage,
+    addAssistantItem,
     updateItem: updateMessage,
   } = useUserCollection<ChatRecord>("chatMessages")
 
@@ -287,7 +288,6 @@ export function ChatContent() {
   const [speakingMessageId, setSpeakingMessageId] = useState<string | null>(null)
   const [sendError, setSendError] = useState<string | null>(null)
   const [failedMessage, setFailedMessage] = useState<string | null>(null)
-  const [localMessages, setLocalMessages] = useState<UiMessage[]>([])
   const [showJumpButton, setShowJumpButton] = useState(false)
   const scrollRef = useRef<HTMLDivElement | null>(null)
   const shouldStickToBottomRef = useRef(true)
@@ -314,8 +314,8 @@ export function ChatContent() {
         noteSaved: message.noteSaved === true,
         actionsApplied: message.actionsApplied === true,
       }))
-    return [...persisted, ...localMessages.filter((message) => !hiddenMessageIds.has(message.id))].sort((a, b) => a.createdAt - b.createdAt)
-  }, [hiddenMessageIds, localMessages, storedMessages])
+    return persisted.sort((a, b) => a.createdAt - b.createdAt)
+  }, [hiddenMessageIds, storedMessages])
 
   useEffect(() => {
     const appliedIds = storedMessages
@@ -462,6 +462,11 @@ export function ChatContent() {
             ? (payload.actions as ChatAction[])
             : []
         const sources = normalizeSources(isRecord(payload) ? payload.sources : null)
+        const assistantMessageTicket =
+          isRecord(payload) && typeof payload.assistantMessageTicket === "string"
+            ? payload.assistantMessageTicket
+            : ""
+        const actionTicket = isRecord(payload) && typeof payload.actionTicket === "string" ? payload.actionTicket : ""
         const offerNote = isRecord(payload) ? parseOfferNote(payload.offerNote) : null
         const searchEntryPoint =
           isRecord(payload) &&
@@ -470,22 +475,22 @@ export function ChatContent() {
           payload.searchEntryPoint.length <= 60_000
             ? payload.searchEntryPoint
             : null
-        if (!reply.trim()) {
+        if (!reply.trim() || !assistantMessageTicket || (actions.length > 0 && !actionTicket)) {
           setSendError(SLOW_RESPONSE_MESSAGE)
           setFailedMessage(text)
           setInput((current) => (current ? current : text))
           toast.error(SLOW_RESPONSE_MESSAGE)
           return
         }
-        const created = (await addMessage({
+        const created = (await addAssistantItem({
           role: "assistant",
           text: reply,
           createdAt: Date.now(),
           ...(sources.length ? { sources } : {}),
-        })) as { id?: string } | undefined
+        }, assistantMessageTicket)) as { id?: string; createdAt?: number } | undefined
         const messageId = created?.id
         if (messageId && actions.length > 0) {
-          setProposals((previous) => ({ ...previous, [messageId]: { actions, applying: false } }))
+          setProposals((previous) => ({ ...previous, [messageId]: { actions, actionTicket, applying: false } }))
         }
         if (messageId && offerNote) {
           setOffers((previous) => ({
@@ -504,7 +509,7 @@ export function ChatContent() {
         setSending(false)
       }
     },
-    [addMessage],
+    [addAssistantItem],
   )
 
   const handleSend = useCallback(
@@ -524,7 +529,7 @@ export function ChatContent() {
           return
         }
         const suffix = messages.slice(startIndex)
-        const persistedIds = suffix.filter((message) => !message.local).map((message) => message.id)
+        const persistedIds = suffix.map((message) => message.id)
         if (persistedIds.length > 200) {
           toast.error("Terlalu banyak pesan setelah pesan ini untuk diedit sekaligus. Coba edit pesan yang lebih baru.")
           return
@@ -587,7 +592,7 @@ export function ChatContent() {
       const response = await fetch("/api/chat/actions", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ actions: orderedActions, markMessageActionsAppliedId: messageId }),
+        body: JSON.stringify({ actions: orderedActions, actionTicket: proposal.actionTicket, markMessageActionsAppliedId: messageId }),
       })
       let payload: unknown = null
       try {
@@ -619,20 +624,7 @@ export function ChatContent() {
       })
       setAppliedMessageIds((previous) => new Set(previous).add(messageId))
       toast.success(serverMessage)
-      const summaryText = `Selesai — ${serverMessage}`
-      try {
-        await addMessage({ role: "assistant", text: summaryText, createdAt: Date.now() })
-      } catch {
-        const localEntry: UiMessage = {
-          id: `local-${Date.now()}`,
-          role: "assistant",
-          text: summaryText,
-          createdAt: Date.now(),
-          local: true,
-        }
-        setLocalMessages((previous) => [...previous, localEntry])
-        toast.error("Perubahan sudah diterapkan, tetapi ringkasan gagal disimpan ke riwayat.")
-      }
+      refreshHistory()
     } catch (error) {
       const message = error instanceof Error ? error.message : "Perubahan gagal diterapkan. Silakan coba lagi."
       toast.error(message)
@@ -643,7 +635,7 @@ export function ChatContent() {
     } finally {
       applyingRef.current.delete(messageId)
     }
-  }, [addMessage, proposals])
+  }, [proposals, refreshHistory])
 
   function handleCancel(messageId: string) {
     applyingRef.current.delete(messageId)
@@ -864,7 +856,7 @@ export function ChatContent() {
                       role="user"
                       text={message.text}
                       createdAt={message.createdAt}
-                      canEdit={!message.local}
+                      canEdit
                       editDisabled={sending}
                       onEdit={handleEditMessage}
                     />
@@ -889,7 +881,7 @@ export function ChatContent() {
                     sources={message.sources}
                     feedback={message.feedback}
                     noteSaved={message.noteSaved || noteOffer?.status === "saved"}
-                    canSave={!message.local && !proposal && Boolean(messages[messageIndex - 1]?.role === "user")}
+                    canSave={!proposal && Boolean(messages[messageIndex - 1]?.role === "user")}
                     savingNote={noteOffer?.status === "saving"}
                     feedbackSaving={feedbackSaving[message.id] === true}
                     speaking={speakingMessageId === message.id}

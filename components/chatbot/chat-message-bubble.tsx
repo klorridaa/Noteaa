@@ -201,6 +201,13 @@ function ChatMessageBubbleComponent({
     }, 450)
   }
 
+  const onContextMenu = (event: React.MouseEvent<HTMLDivElement>) => {
+    event.preventDefault()
+    // On desktop, right-click opens menu immediately (no 450ms delay)
+    openMenu()
+    if (typeof navigator !== "undefined" && "vibrate" in navigator) navigator.vibrate?.(16)
+  }
+
   const onPointerMove = (event: PointerEvent<HTMLDivElement>) => {
     const start = pointerStartRef.current
     if (!start || start.pointerId !== event.pointerId) return
@@ -240,10 +247,7 @@ function ChatMessageBubbleComponent({
               onPointerMove={onPointerMove}
               onPointerUp={clearPressTimer}
               onPointerCancel={clearPressTimer}
-              onContextMenu={(event) => {
-                event.preventDefault()
-                openMenu()
-              }}
+              onContextMenu={onContextMenu}
               onKeyDown={(event) => {
                 if ((event.shiftKey && event.key === "F10") || event.key === "ContextMenu") {
                   event.preventDefault()

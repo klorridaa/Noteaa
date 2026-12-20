@@ -41,6 +41,7 @@ export type ChatRecord = UserDocument & {
   sources?: ChatSourceRecord[]
   noteSaved?: boolean
   actionsApplied?: boolean
+  actionTicketNonce?: string
 }
 
 export type PreferencesRecord = UserDocument & {

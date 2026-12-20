@@ -408,14 +408,15 @@ export function TasksContent() {
   useEffect(() => {
     if (searchParams.get("new") === "1") {
       const key = searchParams.toString()
-      if (handledNewRef.current !== key) {
-        handledNewRef.current = null
-        setEditing(null)
-        setFormOpen(true)
-        const next = new URLSearchParams(key)
-        next.delete("new")
-        router.replace(next.toString() ? `${pathname}?${next.toString()}` : pathname, { scroll: false })
-      }
+      if (handledNewRef.current === key) return
+      handledNewRef.current = key
+      setEditing(null)
+      setFormOpen(true)
+      const next = new URLSearchParams(key)
+      next.delete("new")
+      router.replace(next.toString() ? `${pathname}?${next.toString()}` : pathname, { scroll: false })
+    } else {
+      handledNewRef.current = null
     }
   }, [pathname, router, searchParams])
 

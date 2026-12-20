@@ -139,6 +139,29 @@ export function useUserCollection<T extends UserDocument>(collectionName: string
     [collectionName, mutate],
   )
 
+  const addAssistantItem = useCallback(
+    async (data: Omit<T, "id">, ticket: string) => {
+      if (collectionName !== "chatMessages") throw new Error("Jenis pesan tidak valid.")
+      ensureSession()
+      const message = data as Record<string, unknown>
+      const response = await fetch("/api/chat/messages", {
+        method: "POST",
+        cache: "no-store",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ticket, text: message.text, sources: message.sources }),
+      })
+      if (!response.ok) {
+        throw new Error(await readErrorMessage(response, "Balasan asisten gagal disimpan. Coba lagi."))
+      }
+      let responseBody: unknown
+      try { responseBody = await response.json() } catch { responseBody = undefined }
+      const items = await reload()
+      setState({ userId, items, loading: false, error: null })
+      return responseBody
+    },
+    [collectionName, ensureSession, reload, userId],
+  )
+
   const updateItem = useCallback(
     async (id: string, data: Partial<Omit<T, "id">>) => {
       await mutate(
@@ -180,6 +203,7 @@ export function useUserCollection<T extends UserDocument>(collectionName: string
     ready: isLoaded && Boolean(isSignedIn && userId),
     refresh,
     addItem,
+    addAssistantItem,
     updateItem,
     setItem,
     deleteItem,

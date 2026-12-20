@@ -1,7 +1,8 @@
-import {
-  getAuthenticatedUserId,
-  getUserCollection,
-} from "@/lib/user-data-api"
+import { getAuthenticatedUserId, getUserCollection } from "@/lib/user-data-api"
+import { isSameOriginMutation, logSafeServerError, readJsonBody } from "@/lib/api-utils"
+import { consumeDailyUserLimit, DAILY_CHAT_LIMIT, rateLimitResponse } from "@/lib/api-rate-limit"
+import { createActionProposalTicket, createAssistantMessageTicket } from "@/lib/chat-security"
+import type { ChatAction } from "@/lib/chat-actions"
 import {
   callGemini,
   callGeminiText,
@@ -162,11 +163,6 @@ function geminiTextFailureResponse(failure: GeminiTextFailure) {
   return Response.json({ error }, { status: upstreamStatus === 429 ? 429 : 502, headers: noStore })
 }
 
-function isSameOrigin(request: Request) {
-  const origin = request.headers.get("origin")
-  return !origin || origin === new URL(request.url).origin
-}
-
 const BLOCKED_FINISH_REASONS = new Set([
   "SAFETY",
   "RECITATION",
@@ -176,18 +172,34 @@ const BLOCKED_FINISH_REASONS = new Set([
   "IMAGE_SAFETY",
 ])
 
+function assistantResponsePayload(userId: string, reply: string, payload: Record<string, unknown>) {
+  const sources = Array.isArray(payload.sources)
+    ? payload.sources as { title: string; url: string }[]
+    : []
+  const actions = Array.isArray(payload.actions) ? payload.actions as ChatAction[] : []
+  const actionTicket = actions.length ? createActionProposalTicket(userId, actions) : null
+  const messageTicket = createAssistantMessageTicket(userId, reply, sources, actionTicket?.nonce)
+  return {
+    ...payload,
+    assistantMessageTicket: messageTicket.token,
+    ...(actionTicket ? { actionTicket: actionTicket.token } : {}),
+  }
+}
+
 export async function POST(request: Request) {
   const requestStartedAt = Date.now()
   const userId = await getAuthenticatedUserId()
   if (!userId) return Response.json({ error: "Silakan login kembali." }, { status: 401 })
-  if (!isSameOrigin(request)) return Response.json({ error: "Permintaan tidak valid." }, { status: 403 })
+  if (!isSameOriginMutation(request)) return Response.json({ error: "Permintaan tidak valid." }, { status: 403 })
 
-  let body: unknown
-  try {
-    body = await request.json()
-  } catch {
-    return Response.json({ error: "Pesan tidak valid." }, { status: 400 })
+  const parsedBody = await readJsonBody(request, 16 * 1024)
+  if (!parsedBody.ok) {
+    return Response.json(
+      { error: parsedBody.reason === "too_large" ? "Pesan terlalu besar." : "Pesan tidak valid." },
+      { status: parsedBody.reason === "too_large" ? 413 : 400 },
+    )
   }
+  const body: unknown = parsedBody.value
 
   const message =
     typeof body === "object" && body !== null && "message" in body
@@ -218,6 +230,14 @@ export async function POST(request: Request) {
   const fallbackModel = resolveGeminiModelName(process.env.GEMINI_FALLBACK_MODEL, DEFAULT_GEMINI_FALLBACK_MODEL)
 
   try {
+    const rateLimit = await consumeDailyUserLimit(userId, "chat", DAILY_CHAT_LIMIT)
+    if (!rateLimit.allowed) {
+      return rateLimitResponse(
+        rateLimit.retryAfterSeconds,
+        "Batas harian Asisten AI tercapai. Coba lagi setelah tengah malam waktu Jakarta.",
+      )
+    }
+
     const [historySnapshot, tasksSnapshot, projectsSnapshot, eventsSnapshot, notesSnapshot] = await Promise.all([
       getUserCollection(userId, "chatMessages").orderBy("createdAt", "desc").limit(conversationLimit).get(),
       getUserCollection(userId, "tasks").limit(contextLimit).get(),
@@ -304,7 +324,13 @@ export async function POST(request: Request) {
         `[chat] deterministic schedule recap chars=${recap.length} lookup used=false totalMs=${Date.now() - requestStartedAt} sources=0`,
       )
       return Response.json(
-        { reply: recap, actions: [], sources: [], offerNote: null, searchEntryPoint: null },
+        assistantResponsePayload(userId, recap, {
+          reply: recap,
+          actions: [],
+          sources: [],
+          offerNote: null,
+          searchEntryPoint: null,
+        }),
         { headers: noStore },
       )
     }
@@ -316,13 +342,13 @@ export async function POST(request: Request) {
         `[chat] lookup used=false mode=dangerous stage1Ms=0 totalMs=${Date.now() - requestStartedAt} sources=0`,
       )
       return Response.json(
-        {
+        assistantResponsePayload(userId, DANGEROUS_TOPIC_REPLY, {
           reply: DANGEROUS_TOPIC_REPLY,
           actions: [],
           sources: [],
           offerNote: null,
           searchEntryPoint: null,
-        },
+        }),
         { headers: noStore },
       )
     }
@@ -332,13 +358,13 @@ export async function POST(request: Request) {
         `[chat] lookup used=false mode=privacy stage1Ms=0 totalMs=${Date.now() - requestStartedAt} sources=0`,
       )
       return Response.json(
-        {
+        assistantResponsePayload(userId, PRIVATE_PERSON_REPLY, {
           reply: PRIVATE_PERSON_REPLY,
           actions: [],
           sources: [],
           offerNote: null,
           searchEntryPoint: null,
-        },
+        }),
         { headers: noStore },
       )
     }
@@ -487,13 +513,13 @@ export async function POST(request: Request) {
           `[chat] lookup used=true stage1Ms=${stage1Ms} stage2Ms=${stage2Ms} totalMs=${Date.now() - requestStartedAt} sources=${sources.length} stage2Status=ok fallback=false offerNote=yes`,
         )
         return Response.json(
-          {
+          assistantResponsePayload(userId, groundedReply, {
             reply: groundedReply,
             actions: [],
             sources,
             offerNote,
             searchEntryPoint: stage2.grounding.searchEntryPoint,
-          },
+          }),
           { headers: noStore },
         )
       }
@@ -560,13 +586,13 @@ export async function POST(request: Request) {
         `[chat] lookup used=true stage1Ms=${stage1Ms} stage2Ms=${stage2Ms} fallbackMs=${fallbackMs} totalMs=${Date.now() - requestStartedAt} sources=0 stage2Status=${stage2ErrorStatus} fallbackStatus=ok fallback=true offerNote=yes`,
       )
       return Response.json(
-        {
+        assistantResponsePayload(userId, fallbackReply, {
           reply: fallbackReply,
           actions: [],
           sources: [],
           offerNote,
           searchEntryPoint: null,
-        },
+        }),
         { headers: noStore },
       )
     }
@@ -590,7 +616,13 @@ export async function POST(request: Request) {
     )
 
     return Response.json(
-      { reply, actions: parsed.actions, sources: [], offerNote: null, searchEntryPoint: null },
+      assistantResponsePayload(userId, reply, {
+        reply,
+        actions: parsed.actions,
+        sources: [],
+        offerNote: null,
+        searchEntryPoint: null,
+      }),
       { headers: noStore },
     )
   } catch (error) {
@@ -601,10 +633,7 @@ export async function POST(request: Request) {
         { status: 504, headers: { "Cache-Control": "private, no-store" } },
       )
     }
-    console.error(
-      `Failed to generate an AI response after ${Date.now() - requestStartedAt}ms.`,
-      error instanceof Error ? error.message : "Unknown error",
-    )
+    logSafeServerError(`[chat] failed after ${Date.now() - requestStartedAt}ms`, error)
     return Response.json(
       { error: "Asisten AI sedang bermasalah. Coba lagi nanti." },
       { status: 502, headers: { "Cache-Control": "private, no-store" } },

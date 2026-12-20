@@ -75,17 +75,6 @@ function sleep(ms: number) {
   return new Promise<void>((resolve) => setTimeout(resolve, ms))
 }
 
-function sanitizeForLog(value: string, maxLength = 180) {
-  return value
-    .replace(/\bAIza[0-9A-Za-z_-]{8,}\b/g, "[redacted]")
-    .replace(/\bAQ\.[A-Za-z0-9_-]{8,}\b/g, "[redacted]")
-    .replace(/\bsk_(?:test|live)_[A-Za-z0-9_-]{8,}\b/g, "[redacted]")
-    .replace(/((?:api[_-]?key|authorization|x-goog-api-key)\s*[:=]\s*)[^\s,;]+/gi, "$1[redacted]")
-    .replace(/\s+/g, " ")
-    .trim()
-    .slice(0, maxLength)
-}
-
 export function resolveGeminiModelName(value: string | undefined, fallback: string) {
   const model = (value || fallback).trim().replace(/^models\//, "")
   return model || fallback
@@ -223,7 +212,7 @@ async function runGeminiAttempt(params: {
         // Ignore malformed error payloads; status code is still useful.
       }
       console.warn(
-        `[chat] gemini attempt phase=${phase} model=${model} attempt=${attemptNumber} timeoutMs=${timeoutMs} status=${response.status} apiStatus=${apiStatus || "-"} apiReason=${apiReason || "-"} durationMs=${durationMs} retry=${retriesBefore} detail=${sanitizeForLog(detail || response.statusText || "-")}`,
+        `[chat] gemini attempt phase=${phase} model=${model} attempt=${attemptNumber} timeoutMs=${timeoutMs} status=${response.status} apiStatus=${apiStatus || "-"} apiReason=${apiReason || "-"} durationMs=${durationMs} retry=${retriesBefore}`,
       )
       return { kind: "http", status: response.status, apiStatus, apiReason, detail, durationMs }
     }
@@ -285,7 +274,7 @@ async function runGeminiAttempt(params: {
       return { kind: "timeout", durationMs, errorName }
     }
     console.warn(
-      `[chat] gemini attempt phase=${phase} model=${model} attempt=${attemptNumber} timeoutMs=${timeoutMs} status=error error=${errorName} durationMs=${durationMs} retry=${retriesBefore} detail=${sanitizeForLog(error instanceof Error ? error.message : "unknown")}`,
+      `[chat] gemini attempt phase=${phase} model=${model} attempt=${attemptNumber} timeoutMs=${timeoutMs} status=error error=${errorName} durationMs=${durationMs} retry=${retriesBefore}`,
     )
     return { kind: "network", durationMs, errorName }
   } finally {
@@ -584,7 +573,7 @@ export async function callGeminiText(options: {
         // Ignore malformed error payloads; status code is still useful.
       }
       console.warn(
-        `[chat] gemini text model=${model} tool=${toolName} timeoutMs=${timeoutMs} status=${response.status} apiStatus=${apiStatus || "-"} apiReason=${apiReason || "-"} durationMs=${durationMs} detail=${sanitizeForLog(detail || response.statusText || "-")}`,
+        `[chat] gemini text model=${model} tool=${toolName} timeoutMs=${timeoutMs} status=${response.status} apiStatus=${apiStatus || "-"} apiReason=${apiReason || "-"} durationMs=${durationMs}`,
       )
       return { ok: false, kind: "http", httpStatus: response.status, apiStatus, apiReason, detail, model, durationMs }
     }
@@ -646,7 +635,7 @@ export async function callGeminiText(options: {
       return { ok: false, kind: "timeout", model, durationMs }
     }
     console.warn(
-      `[chat] gemini text model=${model} tool=${toolName} timeoutMs=${timeoutMs} status=error error=${errorName} durationMs=${durationMs} detail=${sanitizeForLog(error instanceof Error ? error.message : "unknown")}`,
+      `[chat] gemini text model=${model} tool=${toolName} timeoutMs=${timeoutMs} status=error error=${errorName} durationMs=${durationMs}`,
     )
     return { ok: false, kind: "network", model, durationMs }
   } finally {
