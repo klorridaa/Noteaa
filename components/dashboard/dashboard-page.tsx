@@ -7,14 +7,18 @@ import {
   AlertCircle,
   ArrowRight,
   CalendarDays,
+  CheckCircle2,
   CheckSquare,
   ChevronRight,
   Clock,
+  FolderKanban,
   Loader2,
+  Sparkles,
   TrendingUp,
+  type LucideIcon,
 } from "lucide-react"
 import { toast } from "sonner"
-import { EmptyState, ErrorState, PageSkeleton } from "@/components/shared/states"
+import { ErrorState, PageSkeleton } from "@/components/shared/states"
 import { Button } from "@/components/ui/button"
 import { Progress } from "@/components/ui/progress"
 import { useTodayKey } from "@/hooks/use-today"
@@ -33,6 +37,16 @@ import {
 } from "@/lib/labels"
 import type { EventRecord, ProjectRecord, TaskRecord } from "@/lib/user-data"
 import { cn } from "@/lib/utils"
+
+type DashboardStat = {
+  href: string
+  label: string
+  value: string
+  helper: string
+  icon: LucideIcon
+  tone: string
+  progress?: number
+}
 
 export function DashboardPage() {
   const today = useTodayKey()
@@ -137,7 +151,7 @@ export function DashboardPage() {
   const todayTaskCount = derived.todayTasks.filter((task) => !task.completed).length
   const firstName = user?.firstName || user?.username || ""
 
-  const stats = [
+  const stats: DashboardStat[] = [
     {
       href: "/tasks?filter=active",
       label: "Tugas hari ini",
@@ -176,24 +190,35 @@ export function DashboardPage() {
       helper: `${derived.completedAll} dari ${tasks.length} tugas selesai`,
       icon: TrendingUp,
       tone: "bg-warning/20 text-warning-foreground dark:text-warning",
+      progress: derived.overallProgress,
     },
   ]
 
   return (
     <div className="space-y-5 animate-fade-in">
       {today ? (
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <p className="text-sm text-muted-foreground">
-            {firstName ? `Halo, ${firstName}. ` : ""}
-            <span className="font-medium text-foreground">{formatDateId(today, "long")}</span>
-          </p>
-          <Button asChild size="sm" className="rounded-xl">
+        <section className="flex flex-wrap items-center justify-between gap-3">
+          <div className="min-w-0">
+            <p className="truncate text-base font-semibold leading-tight text-foreground">
+              {firstName ? `Halo, ${firstName}.` : "Halo."}
+            </p>
+            <p className="mt-1 flex items-center gap-1.5 text-xs text-muted-foreground">
+              <CalendarDays className="size-3.5 shrink-0" aria-hidden="true" />
+              <span className="truncate">{formatDateId(today, "long")}</span>
+            </p>
+          </div>
+          <Button
+            asChild
+            size="sm"
+            className="h-10 rounded-full px-4 text-xs font-semibold shadow-sm sm:h-11 sm:text-sm"
+          >
             <Link href="/chatbot">
+              <Sparkles className="size-4" aria-hidden="true" />
               Tanya Asisten AI
-              <ArrowRight className="size-4" />
+              <ArrowRight className="size-4" aria-hidden="true" />
             </Link>
           </Button>
-        </div>
+        </section>
       ) : null}
 
       {error ? (
@@ -207,23 +232,38 @@ export function DashboardPage() {
         />
       ) : null}
 
-      <div className="grid grid-cols-2 gap-3">
+      <div className="grid auto-rows-fr grid-cols-2 gap-3 md:grid-cols-4">
         {stats.map((stat) => (
           <Link
             key={stat.label}
             href={stat.href}
-            className="group relative flex min-h-28 flex-col justify-between gap-2 rounded-2xl border border-border bg-card p-3.5 shadow-card transition-all hover:border-primary/35 hover:shadow-pop/30 focus-visible:ring-2 focus-visible:ring-ring sm:p-4"
+            className="group relative flex h-full min-w-0 flex-col gap-2.5 rounded-2xl border border-border bg-card p-3 shadow-card transition-all hover:border-primary/35 hover:shadow-pop/30 focus-visible:ring-2 focus-visible:ring-ring sm:p-4"
           >
-            <div className="flex items-start justify-between gap-2">
-              <span className={`flex size-9 items-center justify-center rounded-xl ${stat.tone}`}>
-                <stat.icon className="size-5" />
+            <div className="flex w-full items-start justify-between gap-2">
+              <span className={`flex size-9 shrink-0 items-center justify-center rounded-xl ${stat.tone}`}>
+                <stat.icon className="size-5" aria-hidden="true" />
               </span>
-              <ChevronRight className="size-4 text-muted-foreground transition-transform group-hover:translate-x-0.5 group-hover:text-primary" />
+              <ChevronRight
+                className="mt-1 size-4 shrink-0 text-muted-foreground transition-transform group-hover:translate-x-0.5 group-hover:text-primary"
+                aria-hidden="true"
+              />
             </div>
-            <div className="min-w-0">
-              <p className="text-xs font-medium text-muted-foreground">{stat.label}</p>
-              <p className="truncate text-2xl font-extrabold leading-tight text-foreground">{stat.value}</p>
-              <p className="mt-0.5 line-clamp-1 text-2xs text-muted-foreground" title={stat.helper}>
+            <div className="w-full min-w-0">
+              <p className="text-[11px] font-medium text-muted-foreground sm:text-xs">{stat.label}</p>
+              <p className="mt-0.5 truncate text-xl font-extrabold leading-tight text-foreground sm:text-2xl">
+                {stat.value}
+              </p>
+              {typeof stat.progress === "number" ? (
+                <Progress
+                  value={stat.progress}
+                  className="mt-2 h-1.5"
+                  aria-label={`Progres keseluruhan ${stat.progress}%`}
+                />
+              ) : null}
+              <p
+                className="mt-1 line-clamp-2 text-[11px] leading-snug text-muted-foreground sm:text-xs"
+                title={stat.helper}
+              >
                 {stat.helper}
               </p>
             </div>
@@ -234,13 +274,13 @@ export function DashboardPage() {
       <div className="grid gap-4 lg:grid-cols-2">
         <section className="rounded-2xl border border-border bg-card p-4 shadow-card">
           <div className="mb-3 flex items-center justify-between gap-2">
-            <div>
+            <div className="min-w-0">
               <h2 className="text-base font-bold text-foreground">Fokus hari ini</h2>
               <p className="text-xs text-muted-foreground">Tugas hari ini dan yang terlambat</p>
             </div>
             <Link
               href="/tasks"
-              className="inline-flex min-h-11 items-center gap-1 rounded-xl px-2 text-xs font-semibold text-primary hover:underline focus-visible:ring-2 focus-visible:ring-ring"
+              className="inline-flex min-h-11 shrink-0 items-center gap-1 whitespace-nowrap rounded-xl px-2 text-xs font-semibold text-primary hover:underline focus-visible:ring-2 focus-visible:ring-ring"
             >
               Lihat semua
               <ChevronRight className="size-4" />
@@ -248,12 +288,17 @@ export function DashboardPage() {
           </div>
 
           {focusTasks.length === 0 ? (
-            <EmptyState
-              icon={CheckSquare}
-              title="Tidak ada tugas mendesak"
-              description="Tugas yang jatuh tempo hari ini atau terlambat akan muncul di sini."
-              className="border-0 bg-background/40 py-8"
-            />
+            <div className="flex items-start gap-3 rounded-xl border border-dashed border-border bg-background/40 p-3.5">
+              <span className="flex size-9 shrink-0 items-center justify-center rounded-xl bg-primary/10 text-primary">
+                <CheckCircle2 className="size-5" aria-hidden="true" />
+              </span>
+              <div className="min-w-0">
+                <p className="text-sm font-semibold text-foreground">Tidak ada tugas mendesak</p>
+                <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">
+                  Tugas yang jatuh tempo hari ini atau terlambat akan muncul di sini.
+                </p>
+              </div>
+            </div>
           ) : (
             <ul className="space-y-2">
               {focusTasks.map((task) => {
@@ -305,13 +350,13 @@ export function DashboardPage() {
         <div className="space-y-4">
           <section className="rounded-2xl border border-border bg-card p-4 shadow-card">
             <div className="mb-3 flex items-center justify-between gap-2">
-              <div>
+              <div className="min-w-0">
                 <h2 className="text-base font-bold text-foreground">Acara terdekat</h2>
                 <p className="text-xs text-muted-foreground">Jadwal mendatang di kalendermu</p>
               </div>
               <Link
                 href="/calendar"
-                className="inline-flex min-h-11 items-center gap-1 rounded-xl px-2 text-xs font-semibold text-primary hover:underline focus-visible:ring-2 focus-visible:ring-ring"
+                className="inline-flex min-h-11 shrink-0 items-center gap-1 whitespace-nowrap rounded-xl px-2 text-xs font-semibold text-primary hover:underline focus-visible:ring-2 focus-visible:ring-ring"
               >
                 Lihat semua
                 <ChevronRight className="size-4" />
@@ -319,9 +364,16 @@ export function DashboardPage() {
             </div>
 
             {derived.upcoming.length === 0 ? (
-              <div className="flex flex-col items-start gap-2 rounded-xl border border-dashed border-border bg-background/40 p-4">
-                <p className="text-sm font-medium text-foreground">Belum ada acara mendatang</p>
-                <p className="text-xs text-muted-foreground">Jadwalkan acara agar tidak terlewat.</p>
+              <div className="flex items-start gap-3 rounded-xl border border-dashed border-border bg-background/40 p-3.5">
+                <span className="flex size-9 shrink-0 items-center justify-center rounded-xl bg-info/12 text-info">
+                  <CalendarDays className="size-5" aria-hidden="true" />
+                </span>
+                <div className="min-w-0">
+                  <p className="text-sm font-semibold text-foreground">Belum ada acara mendatang</p>
+                  <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">
+                    Jadwalkan acara agar tidak terlewat.
+                  </p>
+                </div>
               </div>
             ) : (
               <ul className="space-y-2">
@@ -351,13 +403,13 @@ export function DashboardPage() {
 
           <section className="rounded-2xl border border-border bg-card p-4 shadow-card">
             <div className="mb-3 flex items-center justify-between gap-2">
-              <div>
+              <div className="min-w-0">
                 <h2 className="text-base font-bold text-foreground">Progres project</h2>
                 <p className="text-xs text-muted-foreground">Berdasarkan tugas terkait</p>
               </div>
               <Link
                 href="/project"
-                className="inline-flex min-h-11 items-center gap-1 rounded-xl px-2 text-xs font-semibold text-primary hover:underline focus-visible:ring-2 focus-visible:ring-ring"
+                className="inline-flex min-h-11 shrink-0 items-center gap-1 whitespace-nowrap rounded-xl px-2 text-xs font-semibold text-primary hover:underline focus-visible:ring-2 focus-visible:ring-ring"
               >
                 Lihat semua
                 <ChevronRight className="size-4" />
@@ -365,26 +417,46 @@ export function DashboardPage() {
             </div>
 
             {derived.projectProgress.length === 0 ? (
-              <div className="flex flex-col items-start gap-2 rounded-xl border border-dashed border-border bg-background/40 p-4">
-                <p className="text-sm font-medium text-foreground">Belum ada project</p>
-                <p className="text-xs text-muted-foreground">Buat project untuk memantau progres tugas besar.</p>
+              <div className="flex items-start gap-3 rounded-xl border border-dashed border-border bg-background/40 p-3.5">
+                <span className="flex size-9 shrink-0 items-center justify-center rounded-xl bg-primary/10 text-primary">
+                  <FolderKanban className="size-5" aria-hidden="true" />
+                </span>
+                <div className="min-w-0">
+                  <p className="text-sm font-semibold text-foreground">Belum ada project</p>
+                  <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">
+                    Buat project untuk memantau progres tugas besar.
+                  </p>
+                </div>
               </div>
             ) : (
               <ul className="space-y-3">
                 {derived.projectProgress.slice(0, 4).map((project) => (
-                  <li key={project.id} className="space-y-1.5">
-                    <div className="flex items-center justify-between gap-2 text-sm">
-                      <Link
-                        href="/project"
-                        className="truncate font-medium text-foreground hover:underline"
-                      >
-                        {project.name}
-                      </Link>
-                      <span className="shrink-0 text-xs font-semibold text-muted-foreground">
-                        {project.completed}/{project.total} · {project.progress}%
-                      </span>
+                  <li key={project.id} className="flex items-start gap-2.5">
+                    <span className="mt-0.5 flex size-9 shrink-0 items-center justify-center rounded-xl bg-primary/10 text-primary">
+                      <FolderKanban className="size-4" aria-hidden="true" />
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-start justify-between gap-2">
+                        <Link
+                          href="/project"
+                          title={project.name}
+                          className="min-w-0 break-words text-sm font-medium leading-snug text-foreground hover:underline"
+                        >
+                          {project.name}
+                        </Link>
+                        <span className="shrink-0 text-xs font-semibold text-muted-foreground">
+                          {project.progress}%
+                        </span>
+                      </div>
+                      <Progress
+                        value={project.progress}
+                        className="mt-1.5 h-1.5"
+                        aria-label={`Progres ${project.name}`}
+                      />
+                      <p className="mt-1 text-[11px] text-muted-foreground">
+                        {project.completed} dari {project.total} tugas selesai
+                      </p>
                     </div>
-                    <Progress value={project.progress} className="h-2" aria-label={`Progres ${project.name}`} />
                   </li>
                 ))}
               </ul>

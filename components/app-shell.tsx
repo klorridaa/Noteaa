@@ -409,7 +409,7 @@ export function AppShell({ children }: { children: ReactNode }) {
 
               <DailyReminderBell />
 
-              <div className="hidden sm:flex lg:hidden">
+              <div className="flex h-11 items-center justify-center lg:hidden">
                 <UserButton />
               </div>
             </div>
@@ -422,7 +422,7 @@ export function AppShell({ children }: { children: ReactNode }) {
             "mx-auto w-full max-w-6xl flex-1",
             isChat
               ? "flex min-h-0 flex-col px-0 pb-[calc(4rem+env(safe-area-inset-bottom))] pt-0 lg:px-8 lg:pb-4 lg:pt-4"
-              : "px-4 pb-36 pt-4 sm:px-6 sm:pt-6 lg:px-8 lg:pb-24 lg:pt-8",
+              : "px-4 min-h-[calc(100dvh-4rem)] pb-[calc(8.5rem+env(safe-area-inset-bottom))] pt-4 sm:px-6 sm:pt-6 lg:px-8 lg:pb-24 lg:pt-8",
           )}
         >
           {children}
@@ -443,7 +443,7 @@ export function AppShell({ children }: { children: ReactNode }) {
                 aria-current={active ? "page" : undefined}
                 className={cn(
                   "relative flex h-16 min-w-0 flex-col items-center justify-center gap-1 px-1 text-[9px] font-medium leading-none transition-colors focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring min-[380px]:text-[10px]",
-                  active ? "text-primary" : "text-muted-foreground hover:text-foreground",
+                  active ? "font-semibold text-primary" : "text-muted-foreground hover:text-foreground",
                 )}
               >
                 {active ? (
@@ -452,7 +452,7 @@ export function AppShell({ children }: { children: ReactNode }) {
                 <span
                   className={cn(
                     "flex h-7 w-10 items-center justify-center rounded-full transition-colors",
-                    active ? "bg-primary/12" : "bg-transparent",
+                    active ? "bg-primary text-primary-foreground shadow-sm" : "bg-transparent",
                   )}
                 >
                   <item.icon className="size-5" />
@@ -470,7 +470,7 @@ export function AppShell({ children }: { children: ReactNode }) {
             aria-haspopup="dialog"
             className={cn(
               "relative flex h-16 min-w-0 flex-col items-center justify-center gap-1 px-1 text-[9px] font-medium leading-none transition-colors focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring min-[380px]:text-[10px]",
-              moreActive ? "text-primary" : "text-muted-foreground hover:text-foreground",
+              moreActive ? "font-semibold text-primary" : "text-muted-foreground hover:text-foreground",
             )}
           >
             {moreActive ? (
@@ -479,7 +479,7 @@ export function AppShell({ children }: { children: ReactNode }) {
             <span
               className={cn(
                 "flex h-7 w-10 items-center justify-center rounded-full transition-colors",
-                moreActive ? "bg-primary/12" : "bg-transparent",
+                moreActive ? "bg-primary text-primary-foreground shadow-sm" : "bg-transparent",
               )}
             >
               <Menu className="size-5" />
