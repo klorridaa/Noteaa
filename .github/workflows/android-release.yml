@@ -202,7 +202,7 @@ jobs:
 
           # 3) Pastikan AAB ditandatangani sertifikat yang sama.
           keytool -printcert -jarfile "${AAB}" > "${RUNNER_TEMP}/aab-cert.txt"
-          AAB_SHA256="$(sed -n 's/^[[:space:]]*SHA256:[[:space:]]*//p' "${RUNNER_TEMP}/aab-cert.txt" | head -n 1 | tr -d '[:space:]' | tr '[:lower:]' '[:upper:]')"
+          AAB_SHA256="$(sed -n 's/^[[:space:]]*SHA256:[[:space:]]*//p' "${RUNNER_TEMP}/aab-cert.txt" | head -n 1 | tr -d '[:space:]:' | tr '[:lower:]' '[:upper:]')"
           if [ "${AAB_SHA256}" != "${EXPECTED}" ]; then
             echo "::error::Sidik jari AAB (${AAB_SHA256}) tidak cocok dengan assetlinks.json (${EXPECTED})."
             exit 1
