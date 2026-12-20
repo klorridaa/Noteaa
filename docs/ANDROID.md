@@ -11,7 +11,7 @@ chatbot, tema perangkat, dan navigasi back) tetap berjalan di origin produksi.
 | Nama aplikasi | Noteaa |
 | Bentuk | Trusted Web Activity (`android-browser-helper` 2.8.0) |
 | compileSdk / targetSdk | 36 (Android 16, syarat Google Play mulai 31 Agustus 2026) |
-| minSdk | 24 (syarat minimum `android-browser-helper` 2.6+) |
+| minSdk | 24 (syarat minimum `android-browser-helper` 2.8.0) |
 | Signing | Keystore rilis di luar repo, disuntik lewat GitHub Actions Secrets |
 | Rilis | [GitHub Releases](https://github.com/klorridaa/Noteaa/releases) |
 
@@ -165,7 +165,8 @@ Gradle 8.13 (dengan cache) → decode keystore ke direktori sementara runner →
 Jika berhasil, workflow membuat GitHub Release berjudul `Noteaa vX.Y.Z` dengan
 catatan rilis otomatis dari riwayat commit dan melampirkan APK, AAB, serta
 masing-masing checksum `.sha256`. Versi dengan akhiran pra-rilis (mis.
-`v1.0.0-beta.1`) otomatis ditandai *prerelease*.
+`v1.0.0-beta.1`) otomatis ditandai *prerelease*. Rilis pertama yang sudah
+terbit: [Noteaa v1.0.0](https://github.com/klorridaa/Noteaa/releases/tag/v1.0.0).
 
 ### Cara merilis versi baru
 
